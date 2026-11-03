@@ -7,6 +7,18 @@ de treinamento e teste do [guia completo](../../treinamento_vaga/GUIA.md).
 
 ## Escopo
 
+- Região bloqueada por padrão: abra Configurações avançadas da região, digite
+  ALTERAR para desbloquear, selecione e confirme ao salvar. Cancelar ou fechar
+  essa seção restaura a região salva. A API também exige a confirmação explícita.
+  Alterar o recorte exige revalidar o modelo; não apaga os pesos.
+- Coleta manual: baixa o JPEG original que já está exibido, sem retângulo,
+  para os downloads do navegador. Não solicita outra captura nem grava na ESP.
+  O nome usa o horário UTC em que essa foto foi carregada no navegador,
+  não o horário de exposição da câmera. Uma atualização de foto que falha mantém
+  o quadro anterior disponível para baixar. O botão fica desabilitado sem imagem.
+  Este botão salva somente JPEG; pares JPEG/PGM/JSON continuam no coletor automático.
+- Formatos padrão/teste do Telegram configuráveis no painel; veja TELEGRAM.md.
+
 - Medição HSTS023R na mesma ESP32-S3, painel e Telegram:
   [ligação, calibração e ensaio integrado](CORRENTE.md).
 

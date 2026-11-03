@@ -35,7 +35,7 @@
 #define TELEGRAM_CHAT_ID ""
 #endif
 constexpr uint32_t TG_ESTAVEL_MS=10000, TG_INCONCLUSIVO_MS=120000;
-constexpr uint32_t TG_LIVRE_MS=60000, TG_MEMORIA_SEG=6*60*60;
+constexpr uint32_t TG_LIVRE_MS=60000;
 constexpr uint32_t TG_VALIDADE_MS=60000, TG_HTTP_MS=20000;
 // HSTS023R 200 A: saida 2,5 V +/- 625 mV, uma passagem, sem divisor.
 // ESP32-S3: GPIO4 e ADC1. GPIO32 do sketch WROOM original NAO e equivalente.
@@ -234,13 +234,7 @@ std::atomic<bool> tgOcupado{false},tgBloqueado{false};
 std::atomic<uint32_t> tgRevisao{0},tgConcluido{0},tgOk{0},tgErros{0};
 std::atomic<int> tgEstadoEntregue{-1},tgConsumoEntregue{-2};
 std::atomic<uint32_t> tgContextoEntregue{0};
-struct MemoriaTelegram {
-    uint32_t versao=1,contexto=0;
-    int32_t estado=-1,consumo=-2;
-    int64_t instante=0;
-};
-MemoriaTelegram tgMemoriaBoot;
-bool tgMemoriaPendente=false;
+bool telegramFormatoTeste=false; // Preferencia persistente; deduplicacao somente em RAM.
 std::atomic<uint32_t> tgGeracaoEntregue{0};
 std::atomic<const char *> tgEtapa{"desabilitado"};
 bool tgPronto=false;
@@ -580,6 +574,7 @@ void servirStatus() {
     cJSON_AddNumberToObject(j,"width",s.largura);cJSON_AddNumberToObject(j,"height",s.altura);
     cJSON_AddNumberToObject(j,"sample_width",96);cJSON_AddNumberToObject(j,"sample_height",s.alturaAmostra);
     adicionarCorrenteJSON(j);
+    cJSON_AddStringToObject(j,"telegram_formato",telegramFormatoTeste?"teste":"padrao");
     cJSON_AddStringToObject(j,"telegram",tgEtapa.load());
     cJSON_AddNumberToObject(j,"telegram_ok",tgOk.load());
     cJSON_AddNumberToObject(j,"telegram_erros",tgErros.load());
@@ -611,6 +606,9 @@ void servirImagem(bool recorte) {
 }
 void salvarRoi() {
     if(!autorizar(true))return;
+    if(servidor.arg("confirmacao")!="ALTERAR"){
+        servidor.send(400,"text/plain","Desbloqueie a edicao e confirme a alteracao da regiao.");return;
+    }
     Roi r;const char *keys[]={"x","y","w","h"};float *values[]={&r.x,&r.y,&r.w,&r.h};
     for(unsigned i=0;i<4;++i){if(!servidor.hasArg(keys[i])){servidor.send(400);return;}String text=servidor.arg(keys[i]);char *end;*values[i]=strtof(text.c_str(),&end);if(end==text.c_str()||*end){servidor.send(400);return;}}
     if(!roiValida(r)){servidor.send(400,"text/plain","ROI fora dos limites");return;}
@@ -628,6 +626,17 @@ void configurarPainel() {
     const char *headers[]={"X-Vaga-Token"};servidor.collectHeaders(headers,1);
     servidor.on("/",HTTP_GET,[]{if(autorizar()){String page=FPSTR(HTML);page.replace("%TOKEN_HTML%",tokenPainel);servidor.send(200,"text/html; charset=utf-8",page);}});
     servidor.on("/api/status",HTTP_GET,servirStatus);
+    servidor.on("/api/telegram/formato",HTTP_POST,[]{
+        if(!autorizar(true))return;
+        String formato=servidor.arg("formato");
+        if(formato!="teste"&&formato!="padrao"){servidor.send(400,"text/plain","Formato invalido");return;}
+        if(!nvsOK||!preferencias.putBool("tg_teste",formato=="teste")){
+            servidor.send(500,"text/plain","Falha ao salvar formato");return;
+        }
+        if(telegramFormatoTeste!=(formato=="teste"))++tgRevisao;
+        telegramFormatoTeste=formato=="teste";
+        servidor.send(200,"text/plain","Formato salvo para os proximos avisos.");
+    });
     servidor.on("/api/corrente/config",HTTP_POST,configurarCorrente);
     servidor.on("/api/corrente/calibrar",HTTP_POST,[]{
         if(!autorizar(true))return;
@@ -720,8 +729,15 @@ summary{cursor:pointer;font-weight:600}.statusline{overflow-wrap:anywhere}
 <section class="card chart"><h2>Corrente ao longo do tempo</h2><canvas id="chart" role="img" aria-label="Gráfico das últimas 120 leituras recebidas"></canvas><small>Até 120 janelas distintas recebidas por este navegador. Não é a forma de onda instantânea.</small></section>
 <section class="card section" id="cameraSection"><div class="section-head"><h2>Câmera e região da vaga</h2><span class="badge" id="cameraBadge">Aguardando imagem</span></div>
 <div class="camera-layout"><div><canvas id="view" width="640" height="480" aria-label="Imagem da câmera; arraste para selecionar a vaga"></canvas><p id="msg" class="statusline" role="status"></p></div>
-<aside><p>Arraste sobre a imagem para delimitar a vaga inteira. Salve antes de coletar.</p>
-<div class="actions"><button id="refresh">Atualizar foto</button><button id="save" class="primary">Salvar região</button></div>
+<aside><p>A região fica bloqueada para preservar o enquadramento do treinamento.</p>
+<div class="actions"><button id="refresh">Atualizar foto</button><button id="manual" class="primary" disabled>Coleta manual · baixar JPEG</button></div>
+<p class="helper">Baixa o último quadro exibido para este computador ou celular. Não solicita outra foto nem depende do coletor.</p>
+<details id="roiAvancada"><summary>Configurações avançadas da região</summary>
+<div class="notice">Alterar a região compromete a validade do treinamento atual. Será necessário revalidar o modelo e, se preciso, treinar novamente.</div>
+<p id="roiBloqueio">Edição bloqueada.</p>
+<button id="roiDesbloquear">Desbloquear edição</button>
+<button id="save" disabled>Salvar nova região</button><button id="roiCancelar" disabled>Cancelar / bloquear</button>
+</details>
 <p><a href="/sample.pgm">Baixar entrada da CNN (PGM)</a></p>
 <p class="helper">Mantenha o enquadramento e a região usados no treinamento. Não altere a seleção durante uma sessão de coleta.</p>
 <details><summary>Detalhes da região</summary><p id="roi" class="data"></p><p class="helper">Largura original mínima: 96 pixels. Saída com largura 96 e altura proporcional de 32 a 192, sem deformação.</p></details>
@@ -731,18 +747,54 @@ summary{cursor:pointer;font-weight:600}.statusline{overflow-wrap:anywhere}
 <div class="two"><div><label for="intervalo">Intervalo entre coletas (segundos)</label><input id="intervalo" type="number" min="30" max="86400" value="240"></div>
 <div class="actions col-actions"><button id="coletaOn" class="primary">Habilitar / aplicar</button><button id="coletaOff">Desabilitar coleta</button></div></div>
 <p id="coletaInfo" class="statusline" role="status">Consultando coletor…</p></section>
+<section class="card section"><h2>Mensagens do Telegram</h2>
+<label for="telegramFormato">Formato dos próximos avisos</label>
+<select id="telegramFormato"><option value="padrao">Padrão · foto, estado, horário e consumo</option><option value="teste">Teste · diagnóstico completo</option></select>
+<p class="helper">Padrão não envia vagas inconclusivas. Teste inclui motivo, quadro, pontuação, modelo e região. A escolha fica salva após reiniciar.</p>
+<button id="telegramAplicar">Salvar formato</button><p id="telegramMensagem" role="status"></p></section>
 <details class="card section"><summary>Diagnóstico do sistema</summary><pre id="status">Aguardando dados.</pre></details>
 <footer>Painel hospedado na ESP32 · Os avisos e fotos são enviados ao Telegram quando configurado.<br>A animação representa consumo confirmado no circuito, não o estado da bateria.</footer>
 </main><script>
 
 const token='%TOKEN_HTML%',c=document.getElementById('view'),ctx=c.getContext('2d');let image=null,start=null,roi={x:0,y:0,w:1,h:1},editando=false;
+let roiDesbloqueada=false,roiSalva={...roi},fotoExibida=null,nomeFoto='',formatoInicializado=false;
 function desenhar(){if(!image)return;ctx.drawImage(image,0,0);ctx.strokeStyle='#00e5ff';ctx.lineWidth=3;ctx.strokeRect(roi.x*c.width,roi.y*c.height,roi.w*c.width,roi.h*c.height);const rw=Math.min(c.width,Math.floor((roi.x+roi.w)*c.width))-Math.floor(roi.x*c.width),rh=Math.min(c.height,Math.floor((roi.y+roi.h)*c.height))-Math.floor(roi.y*c.height),ah=rw?Math.floor((rh*96+Math.floor(rw/2))/rw):0;document.getElementById('roi').textContent=JSON.stringify(roi)+' | Recorte aproximado: '+rw+' × '+rh+' → 96 × '+ah+((rw<96||ah<32||ah>192)?' — fora dos limites':' — proporcional (dimensões finais confirmadas após salvar/capturar)')}
 function ponto(e){const b=c.getBoundingClientRect();return{x:Math.min(1,Math.max(0,(e.clientX-b.left)/b.width)),y:Math.min(1,Math.max(0,(e.clientY-b.top)/b.height))}}
-c.onpointerdown=e=>{start=ponto(e);editando=true;c.setPointerCapture(e.pointerId)};
+c.onpointerdown=e=>{if(!roiDesbloqueada)return;start=ponto(e);editando=true;c.setPointerCapture(e.pointerId)};
 c.onpointermove=e=>{if(!start)return;let p=ponto(e);roi={x:Math.min(p.x,start.x),y:Math.min(p.y,start.y),w:Math.abs(p.x-start.x),h:Math.abs(p.y-start.y)};desenhar()};c.onpointerup=()=>{start=null};c.onpointercancel=()=>{start=null};
 let carregandoFoto=false;
-async function foto(){if(carregandoFoto)return;carregandoFoto=true;const botao=document.getElementById('refresh'),msg=document.getElementById('msg'),controle=new AbortController();botao.disabled=true;msg.textContent='Carregando foto...';let url=null;const prazo=setTimeout(()=>controle.abort(),15000);try{const r=await fetch('/frame.jpg',{cache:'no-store',signal:controle.signal});if(!r.ok)throw Error(await r.text());if(!(r.headers.get('Content-Type')||'').includes('image/jpeg'))throw Error('Resposta não é JPEG');url=URL.createObjectURL(await r.blob());const im=new Image();im.src=url;await im.decode();image=im;c.width=im.naturalWidth;c.height=im.naturalHeight;desenhar();msg.textContent='Foto atualizada.'}catch(e){msg.textContent='Foto não atualizada: '+(e.name==='AbortError'?'tempo de espera excedido':e.message)+(image?' — mantendo a foto anterior.':'')}finally{clearTimeout(prazo);if(url)URL.revokeObjectURL(url);carregandoFoto=false;botao.disabled=false}}
-document.getElementById('save').onclick=async()=>{try{const r=await fetch('/api/roi',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams(roi)});document.getElementById('msg').textContent=await r.text();if(r.ok)editando=false}catch(e){document.getElementById('msg').textContent=e.message}};
+async function foto(){if(carregandoFoto)return;carregandoFoto=true;const botao=document.getElementById('refresh'),msg=document.getElementById('msg'),controle=new AbortController();botao.disabled=true;msg.textContent='Carregando foto...';let url=null;const prazo=setTimeout(()=>controle.abort(),15000);try{const r=await fetch('/frame.jpg',{cache:'no-store',signal:controle.signal});if(!r.ok)throw Error(await r.text());if(!(r.headers.get('Content-Type')||'').includes('image/jpeg'))throw Error('Resposta não é JPEG');const blob=await r.blob();url=URL.createObjectURL(blob);const im=new Image();im.src=url;await im.decode();image=im;fotoExibida=blob;nomeFoto='vaga_'+new Date().toISOString().replace(/[:.]/g,'-')+'.jpg';document.getElementById('manual').disabled=false;c.width=im.naturalWidth;c.height=im.naturalHeight;desenhar();msg.textContent='Foto atualizada.'}catch(e){msg.textContent='Foto não atualizada: '+(e.name==='AbortError'?'tempo de espera excedido':e.message)+(image?' — mantendo a foto anterior.':'')}finally{clearTimeout(prazo);if(url)URL.revokeObjectURL(url);carregandoFoto=false;botao.disabled=false}}
+function bloquearRoi(){roiDesbloqueada=false;editando=false;start=null;c.style.touchAction='auto';document.getElementById('save').disabled=true;document.getElementById('roiCancelar').disabled=true;document.getElementById('roiBloqueio').textContent='Edição bloqueada.'}
+document.getElementById('roiDesbloquear').onclick=()=>{
+ if(!image){document.getElementById('msg').textContent='Atualize a foto antes de editar.';return}
+ if(prompt('Alterar a região exige revalidar o modelo. Digite ALTERAR para liberar a seleção:')!=='ALTERAR')return;
+ roiDesbloqueada=true;editando=true;c.style.touchAction='none';
+ document.getElementById('save').disabled=false;document.getElementById('roiCancelar').disabled=false;
+ document.getElementById('roiBloqueio').textContent='Edição liberada. Arraste na foto e confirme ao salvar.';
+};
+document.getElementById('roiCancelar').onclick=()=>{roi={...roiSalva};bloquearRoi();desenhar()};
+document.getElementById('roiAvancada').addEventListener('toggle',()=>{if(!document.getElementById('roiAvancada').open){roi={...roiSalva};bloquearRoi();desenhar()}});
+document.getElementById('save').onclick=async()=>{
+ if(!roiDesbloqueada||!confirm('Salvar esta nova região? O modelo precisará ser revalidado para este recorte.'))return;
+ const b=document.getElementById('save');b.disabled=true;
+ try{const r=await fetch('/api/roi',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams({...roi,confirmacao:'ALTERAR'})});
+ document.getElementById('msg').textContent=await r.text();
+ if(r.ok){roiSalva={...roi};bloquearRoi();document.getElementById('roiAvancada').open=false}
+ }catch(e){document.getElementById('msg').textContent=e.message}finally{b.disabled=!roiDesbloqueada}
+};
+document.getElementById('manual').onclick=()=>{
+ if(!fotoExibida)return;
+ const url=URL.createObjectURL(fotoExibida),a=document.createElement('a');
+ a.href=url;a.download=nomeFoto;document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),60000);
+ document.getElementById('msg').textContent='Download do JPEG exibido solicitado. Confira os downloads do navegador.';
+};
+document.getElementById('telegramAplicar').onclick=async()=>{
+ try{const r=await fetch('/api/telegram/formato',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams({formato:document.getElementById('telegramFormato').value})});
+ document.getElementById('telegramMensagem').textContent=await r.text();
+ }catch(e){document.getElementById('telegramMensagem').textContent=e.message}
+};
+bloquearRoi();
 document.getElementById('refresh').onclick=foto;
 async function configurarColeta(ativa){try{const r=await fetch('/api/coleta',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams({ativa:ativa?'1':'0',intervalo:document.getElementById('intervalo').value})});if(!r.ok)throw Error(await r.text());await lerColeta()}catch(e){document.getElementById('coletaInfo').textContent=e.message}}
 document.getElementById('coletaOn').onclick=()=>configurarColeta(true);
@@ -809,6 +861,7 @@ function mostrarCorrente(l){
   }
 }
 function mostrarResumo(s){
+  if(!formatoInicializado&&s.telegram_formato){el('telegramFormato').value=s.telegram_formato;formatoInicializado=true}
   el('vagaEstado').textContent=({livre:'Livre',ocupada:'Ocupada',inconclusiva:'Inconclusiva'})[s.state]||'Inconclusiva';
   el('vagaDetalhe').textContent=s.model_ready?'Pontuação de ocupação: '+(s.p_occupied*100).toFixed(1)+'% · quadro '+s.frame:'Modelo não habilitado.';
   el('cameraBadge').textContent=s.age_ms>30000?'Imagem antiga':'Quadro '+s.frame+' · '+s.width+' × '+s.height;
@@ -830,7 +883,7 @@ async function status(){
     if(!r.ok)throw Error('Painel indisponível (HTTP '+r.status+')');
     const s=await r.json();mostrarCorrente(s.corrente);mostrarResumo(s);
     ultimaResposta=Date.now();el('connection').textContent='Conectado à ESP32 · '+location.host+' · atualizado às '+new Date().toLocaleTimeString();
-    el('status').textContent=JSON.stringify(s,null,2);if(!editando){roi=s.roi;desenhar()}
+    el('status').textContent=JSON.stringify(s,null,2);roiSalva={...s.roi};if(!editando){roi={...roiSalva};desenhar()}
   }catch(e){semComunicacao(e.name==='AbortError'?'Tempo de resposta excedido.':e.message);el('status').textContent=e.message}
   finally{clearTimeout(prazo);setTimeout(status,2000)}
 }
@@ -1380,15 +1433,7 @@ void registrarAvisoTelegram(const AvisoTelegram &a) {
     tgEstadoEntregue=(int)a.estado;
     if(a.consumo>=0 || !mesmoContexto)tgConsumoEntregue=a.consumo;
     tgGeracaoEntregue=a.geracao;tgContextoEntregue=a.contexto;
-    MemoriaTelegram m;
-    m.contexto=a.contexto;m.estado=(int)a.estado;m.consumo=tgConsumoEntregue;
-    m.instante=time(nullptr);
-    Preferences memoria;
-    bool salvo=false;
-    if(memoria.begin("vaga_tg",false)){
-        salvo=memoria.putBytes("ultimo",&m,sizeof(m))==sizeof(m);memoria.end();
-    }
-    if(!salvo)CONSOLE.println("[TELEGRAM CNN] Falha ao persistir deduplicacao; memoria apenas neste boot.");
+
 }
 bool telegramConfigurado() {
     return strlen(TELEGRAM_BOT_TOKEN)>10 && strlen(TELEGRAM_CHAT_ID)>1 &&
@@ -1397,16 +1442,7 @@ bool telegramConfigurado() {
 }
 void iniciarTelegramCNN() {
     if(!telegramConfigurado()){tgEtapa="configure_secrets";return;}
-    Preferences memoria;
-    if(memoria.begin("vaga_tg",true)){
-        if(memoria.getBytesLength("ultimo")==sizeof(tgMemoriaBoot)){
-            memoria.getBytes("ultimo",&tgMemoriaBoot,sizeof(tgMemoriaBoot));
-            tgMemoriaPendente=tgMemoriaBoot.versao==1 &&
-                (tgMemoriaBoot.estado==(int)Estado::Livre||tgMemoriaBoot.estado==(int)Estado::Ocupada) &&
-                tgMemoriaBoot.consumo>=-1 && tgMemoriaBoot.consumo<=1;
-        }
-        memoria.end();
-    }
+    if(nvsOK)telegramFormatoTeste=preferencias.getBool("tg_teste",false);
     configTime(0,0,"pool.ntp.org","time.google.com"); // Mantem UTC para ONVIF/TLS.
     filaAvisos=xQueueCreate(1,sizeof(AvisoTelegram));
     if(!filaAvisos){tgEtapa="sem_memoria_fila";return;}
@@ -1424,20 +1460,14 @@ void atualizarTelegramCNN(uint32_t agora) {
     if(xSemaphoreTake(mutexDados,0)!=pdTRUE)return;
     s=situacao;xSemaphoreGive(mutexDados);
     uint32_t contexto=contextoTelegram(s.roi);
-    if(tgMemoriaPendente){
-        time_t agoraUTC=time(nullptr);
-        if(agoraUTC<1700000000)return; // Aguarda relogio para verificar validade.
-        if(tgMemoriaBoot.contexto==contexto && agoraUTC>=tgMemoriaBoot.instante &&
-            agoraUTC-tgMemoriaBoot.instante<TG_MEMORIA_SEG){
-            tgEstadoEntregue=tgMemoriaBoot.estado;tgConsumoEntregue=tgMemoriaBoot.consumo;
-            tgContextoEntregue=contexto;
-        }
-        tgMemoriaPendente=false;
-    }
     bool visual=s.amostraValida && s.quadro && agora-s.recebidoEm<=OBSOLETO_MS &&
         agora-s.diferenteEm<=OBSOLETO_MS && WiFi.status()==WL_CONNECTED;
     Estado estado=visual?s.estado:Estado::Inconclusiva;
     const char *motivo=visual?s.motivo:"sem_imagem_atual_valida";
+    if(!telegramFormatoTeste && estado==Estado::Inconclusiva){
+        if(temCandidato)++tgRevisao;
+        temCandidato=false;return;
+    }
     // A confirmacao interna de 3 quadros nao e, por si, um alerta.
     if(visual && !strcmp(s.motivo,"confirmando_quadros")){
         if(temCandidato)++tgRevisao;
@@ -1477,7 +1507,11 @@ void atualizarTelegramCNN(uint32_t agora) {
         "Vaga: %s\nMotivo: %s\nDecisao: %s\nQuadro: %lu\nPontuacao CNN ocupada: %.4f\nModelo: %s\nROI x/y/w/h: %.4f/%.4f/%.4f/%.4f\nFoto completa usada nesta analise. Estado da bateria nao inferido.",
         nomeEstado(estado),motivo,data,(unsigned long)s.quadro,s.probOcupada,modelo::ID,s.roi.x,s.roi.y,s.roi.w,s.roi.h);
     else snprintf(a.texto,sizeof(a.texto),"Vaga: inconclusiva\nMotivo: %s\nEtapa da camera: %s\nRegistro: %s\nSem foto atual valida. Estado da bateria nao inferido.",motivo,etapa.load(),data);
-    anexarCorrenteTelegram(a,agora);
+    if(telegramFormatoTeste)anexarCorrenteTelegram(a,agora);
+    else {
+        const char *circuito=consumo==1?"Consumo detectado":consumo==0?"Abaixo do limiar":"Indisponivel";
+        snprintf(a.texto,sizeof(a.texto),"Vaga: %s\n%s\nConsumo: %s",nomeEstado(estado),data,circuito);
+    }
     if(xQueueSend(filaAvisos,&a,0)!=pdTRUE){free(a.foto);tgOcupado=false;return;}
     tgEtapa="aviso_na_fila";
 }

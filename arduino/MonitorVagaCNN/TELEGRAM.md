@@ -18,8 +18,18 @@ Nao confirma estado da bateria nem publica ocupacao como infracao.
 
 ## Comportamento
 
+No painel, a secao Mensagens do Telegram permite escolher:
+
+- Padrao (inicial): foto com estado da vaga, horario e consumo; nunca envia vaga
+  inconclusiva. Omite motivo, quadro, pontuacao, modelo, ROI e observacoes sobre foto.
+- Teste: formato detalhado anterior, incluindo inconclusivas persistentes.
+
+A escolha e salva em NVS. Alterar o formato nao gera, por si so, uma mensagem.
+Avisos ainda na fila sao invalidados; uma requisicao ja em curso pode terminar
+no formato anterior. O painel continua mostrando inconclusivas em ambos os modos.
+
 Ocupada precisa permanecer estavel por 10 s; livre, por 60 s, apos o filtro de
-tres quadros. Inconclusiva precisa persistir por 120 s. Estes tempos sao
+tres quadros. No formato teste, inconclusiva precisa persistir por 120 s. Estes tempos sao
 configuraveis nas constantes TG_ESTAVEL_MS, TG_LIVRE_MS e TG_INCONCLUSIVO_MS.
 A transicao temporaria confirmando_quadros nao produz aviso.
 
@@ -28,22 +38,18 @@ o mesmo estado nao reenvia a foto. Perder calibracao do sensor tambem nao reanun
 a ocupacao; o painel continua exibindo consumo inconclusivo. Mudancas confirmadas
 entre consumo detectado e abaixo do limiar continuam gerando avisos.
 
-O ultimo aviso de livre/ocupada processado e guardado em NVS, sem foto ou token.
-Na inicializacao, depois de sincronizar o relogio, suprime a mesma combinacao por
-ate seis horas desde esse registro (TG_MEMORIA_SEG), se camera, perfil, modelo,
-ROI e destino do Telegram corresponderem. O contexto e um hash, nao uma credencial.
-Depois desse prazo, publica o primeiro estado estavel normalmente. Dentro do mesmo
-boot, nao ha lembrete periodico. Na primeira gravacao desta versao nao existe
-registro anterior: o primeiro aviso ainda e esperado.
+O ultimo aviso e lembrado apenas em RAM durante o boot atual. Reiniciar permite
+publicar novamente o primeiro estado estavel. Nao ha bloqueio de seis horas nem
+leitura/gravação do historico de avisos em NVS. Registros antigos sao ignorados.
+Apenas a preferencia de formato permanece salva. Nao ha lembrete periodico.
 
 Isto acompanha ocupacao, nao identidade do veiculo: se a vaga esvaziar e outro
 veiculo chegar durante uma interrupcao, o sistema pode nao observar a troca.
-Limite de seis horas reduz a duracao da memoria entre boots, mas nao resolve essa
-falta de observacao. A politica prioriza reduzir repeticoes.
+A supressao de repeticoes durante o funcionamento nao resolve essa falta de observacao.
 
-A mensagem visual contem estado, motivo, horario da decisao, quadro, pontuacao,
+No formato teste, a mensagem visual contem estado, motivo, horario da decisao, quadro, pontuacao,
 modelo e ROI, junto do JPEG completo do mesmo quadro (sem desenhar a ROI na foto).
-Quando nao ha imagem atual valida, envia texto inconclusivo sem foto antiga.
+No formato teste, quando nao ha imagem atual valida, envia texto inconclusivo sem foto antiga.
 O estado nao e repetido a cada captura. Alterar a ROI permite novo aviso.
 
 Fila de um aviso e no maximo uma copia de foto pendente/em envio. Multipart e
@@ -53,12 +59,12 @@ Pode haver 503 no painel/coleta se uma alocacao temporaria nao couber.
 
 Avisos pendentes expiram em 60 s e sao descartados se o estado mudar antes do envio.
 Uma requisicao ja em curso pode terminar com um estado anterior: a legenda identifica
-o quadro e horario.
+o horario (e, no formato teste, o quadro).
 
 Se o corpo inteiro foi enviado, mas a resposta nao chegou ou nao pode ser validada,
 marca entrega_incerta_sem_reenvio e NAO repete automaticamente esse aviso.
-Nao incrementa telegram_ok; registra a combinacao para suprimir duplicatas,
-inclusive em reinicios. Pode haver perda de um aviso que realmente nao chegou.
+Nao incrementa telegram_ok; lembra a combinacao em RAM para suprimir duplicatas
+durante esse boot. Pode haver perda de um aviso que realmente nao chegou.
 Nao se promete entrega exatamente uma vez: o firmware nao consegue consultar
 se uma mensagem sem confirmacao foi aceita pelo Telegram.
 
@@ -68,7 +74,6 @@ do HTTP 429 e espacamento minimo de 4 s apos sucesso. Ao esgotar tentativas, nao
 insiste indefinidamente no mesmo aviso. Novo evento/boot permite novo aviso.
 Erros permanentes de token/grupo/permissao bloqueiam Telegram ate reiniciar; a
 captura continua. Sem internet/NTP o aviso pode expirar; nao ha historico de fotos.
-Falha ao gravar a deduplicacao em NVS e informada no Serial.
 
 ## Diagnostico e ensaio na placa
 
@@ -80,7 +85,8 @@ Teste vaga livre e ocupada, confira a foto recebida e a legenda; mantenha cada
 estado por tempo suficiente. Confira que repetir capturas nao repete mensagens.
 Teste painel e coleta simultaneos, perda/retorno da rede e memoria livre.
 Teste ocupada -> falha temporaria -> ocupada: nao deve repetir foto.
-Teste reinicio dentro de seis horas com mesma ROI e estado: nao deve repetir.
+Teste reinicio com mesma ROI e estado: deve publicar novamente apos estabilizar.
+Teste inconclusiva no formato padrao: nao deve enviar. No teste, deve enviar apos 120 s.
 Teste vaga livre por 60 s e nova ocupacao: deve publicar ambas as mudancas.
 Serial agora imprime [BOOT] motivo_reset para investigar reinicios inesperados.
 Compilacao e testes de software nao substituem esse ensaio de entrega real.

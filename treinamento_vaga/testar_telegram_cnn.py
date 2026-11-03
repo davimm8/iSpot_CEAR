@@ -19,6 +19,7 @@ stub = r'''
 #include <cstdio>
 #include <ctime>
 #include <cassert>
+#include <initializer_list>
 #ifdef _WIN32
 tm *gmtime_r(const time_t *t,tm *out){*out=*std::gmtime(t);return out;}
 #endif
@@ -37,20 +38,13 @@ struct AvisoTelegram {
  uint32_t geracao=0,contexto=0; int consumo=-1; char texto[950]={};
 } enviado;
 bool tgPronto=true,modeloOK=true,LIBERAR_CLASSIFICACAO=true;
+bool telegramFormatoTeste=true;
 std::atomic<bool> tgBloqueado=false,tgOcupado=false;
 std::atomic<uint32_t> tgRevisao=0,tgConcluido=0,tgGeracaoEntregue=0;
 std::atomic<int> tgEstadoEntregue=-1;
 std::atomic<int> tgConsumoEntregue=-2;
 std::atomic<uint32_t> tgContextoEntregue=0;
-struct MemoriaTelegram {uint32_t versao=1,contexto=0;int32_t estado=-1,consumo=-2;int64_t instante=0;};
-MemoriaTelegram tgMemoriaBoot,salvo;
-bool tgMemoriaPendente=false;
 uint32_t contextoTelegram(const Roi&){return 123;}
-struct Preferences {
- bool begin(const char*,bool){return true;}
- size_t putBytes(const char*,const void *p,size_t n){memcpy(&salvo,p,n);return n;}
- void end(){}
-};
 struct {void println(const char*){}} CONSOLE;
 void registrarAvisoTelegram(const AvisoTelegram&);
 int atividadeCorrente=-1;
@@ -114,14 +108,21 @@ int main(){
  // Perder calibracao temporariamente nao reanuncia a mesma vaga.
  atividadeCorrente=-1;passo(500000);passo(560000);assert(quantidade==6);
  atividadeCorrente=1;passo(570000);passo(630000);assert(quantidade==6);
- // Memoria persistida restaurada: nao repete estado apos reboot.
- tgMemoriaBoot=salvo;tgMemoriaPendente=true;
+ // Sem memoria entre boots: novo estado estavel pode ser publicado.
  tgEstadoEntregue=-1;tgContextoEntregue=0;tgConsumoEntregue=-2;
- passo(640000);assert(tgEstadoEntregue==(int)Estado::Livre);
- passo(700000);assert(quantidade==6);
+ tgConcluido=0;++situacao.geracao;
+ passo(640000);passo(700000);assert(quantidade==7);entregar();
  // Troca real de consumo continua sendo notificada.
- atividadeCorrente=0;passo(710000);passo(770000);assert(quantidade==7);entregar();
- puts("OK: estabilidade, falha e recuperacao, foto vinculada, memoria persistente, calibracao e consumo.");
+ atividadeCorrente=0;passo(710000);passo(770000);assert(quantidade==8);entregar();
+ telegramFormatoTeste=false;
+ passo(810000,false);passo(940000,false);assert(quantidade==8);
+ situacao.estado=Estado::Ocupada;passo(950000);passo(960000);
+ assert(quantidade==9 && enviado.foto && strstr(enviado.texto,"Vaga: ocupada"));
+ assert(strstr(enviado.texto,"Consumo: Abaixo do limiar"));
+ for(auto palavra:{"Motivo:","Quadro:","Pontuacao","Modelo:","ROI","Foto completa"})
+   assert(!strstr(enviado.texto,palavra));
+ entregar();
+ puts("OK: deduplicacao no boot, recuperacao, reinicio, foto e formatos padrao/teste.");
 }
 '''
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:

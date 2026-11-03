@@ -76,7 +76,9 @@ A deduplicação agora considera **vaga + consumo**. Assim, iniciar ou interromp
 consumo pode gerar nova mensagem mesmo com a vaga ainda ocupada.
 Espera 10 s para uma combinação com vaga ocupada, 60 s com vaga livre e 120 s
 com vaga inconclusiva. É um filtro de estabilidade, não a tolerância de estacionamento.
-Falhas temporárias e reinícios recebem o tratamento antirrepetição de TELEGRAM.md.
+Falhas temporárias recebem o tratamento antirrepetição de TELEGRAM.md.
+Reiniciar permite reenviar o estado. O formato padrão omite vagas inconclusivas;
+o formato teste mantém os detalhes para diagnóstico.
 O valor e idade da leitura elétrica acompanham a foto. A leitura elétrica
 é próxima ao instante de montar o aviso, **não sincronizada com a exposição**.
 
