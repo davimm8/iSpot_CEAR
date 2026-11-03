@@ -1,0 +1,23 @@
+# Credenciais e configuracao privada
+secrets.h
+.env
+.env.*
+!.env.example
+# Capturas, relatorios e logs podem conter imagens, tokens e senhas
+outputs/
+/coletas_campo/
+*.log
+tmp/
+__pycache__/
+*.pyc
+.pio/
+.pio-core/
+build/
+firmware_vaga/tests/out/
+arduino/backup_multiarquivo/
+# Materiais locais de referencia; avaliar antes de publicar
+/*.pdf
+/*.png
+/*.jpg
+/*.drawio
+*.bkp

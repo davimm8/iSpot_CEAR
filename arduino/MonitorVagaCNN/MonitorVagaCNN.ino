@@ -1,0 +1,1300 @@
+// 1. BIBLIOTECAS E CONFIGURACOES
+// ESP32-S3 N8R2, Arduino-ESP32 3.3.0, USB-UART, Serial0 115200.
+#include <Arduino.h>
+#include <WiFi.h>
+#include <TelegramCertificate.h> // Certificado da biblioteca UniversalTelegramBot
+
+#include <WebServer.h>
+#include <Preferences.h>
+#include <JPEGDEC.h>
+#include <esp_http_client.h>
+#include <esp_heap_caps.h>
+#include <esp_timer.h>
+#include <esp_random.h>
+#include <mbedtls/version.h>
+#include <mbedtls/base64.h>
+#include <mbedtls/sha1.h>
+#include <mbedtls/sha256.h>
+#include <mbedtls/md.h>
+#include <cJSON.h>
+#include <atomic>
+#include <string>
+#include <cstring>
+#include <cstdlib>
+#include <cctype>
+#include <math.h>
+#include <time.h>
+#include "secrets.h"
+#include "modelo_vaga.h" // Somente pesos/dados: toda a logica permanece neste .ino.
+#define CONSOLE Serial0
+#ifndef TELEGRAM_BOT_TOKEN
+#define TELEGRAM_BOT_TOKEN ""
+#endif
+#ifndef TELEGRAM_CHAT_ID
+#define TELEGRAM_CHAT_ID ""
+#endif
+constexpr uint32_t TG_ESTAVEL_MS=10000, TG_INCONCLUSIVO_MS=30000;
+constexpr uint32_t TG_VALIDADE_MS=60000, TG_HTTP_MS=20000;
+constexpr size_t JPEG_CAP=256*1024, GRAY_CAP=1280*720;
+constexpr uint32_t HTTP_TIMEOUT_MS=6000, HTTP_TOTAL_MS=15000;
+constexpr uint32_t INTERVALO_MS=5000, WIFI_RETRY_MS=15000, OBSOLETO_MS=30000;
+constexpr uint32_t LIMITE_DECODE_MS=5000, LIMITE_CNN_MS=10000;
+constexpr int64_t ONVIF_CLOCK_REFRESH_US=10LL*60*1000000;
+constexpr unsigned ENTRADA=96, ALTURA_MIN=32, ALTURA_MAX=192;
+constexpr unsigned PIXELS=ENTRADA*ALTURA_MAX, CONFIRMACOES=3;
+// Somente mudar para true apos avaliar um conjunto de teste local independente.
+constexpr bool LIBERAR_CLASSIFICACAO=true;
+#if __cplusplus >= 201402L
+#define VAGA_CONSTEXPR constexpr
+#else
+#define VAGA_CONSTEXPR
+#endif
+
+#if MBEDTLS_VERSION_MAJOR >= 3
+#define vaga_sha1_starts mbedtls_sha1_starts
+#define vaga_sha1_update mbedtls_sha1_update
+#define vaga_sha1_finish mbedtls_sha1_finish
+#define vaga_sha256 mbedtls_sha256
+#else
+#define vaga_sha1_starts mbedtls_sha1_starts_ret
+#define vaga_sha1_update mbedtls_sha1_update_ret
+#define vaga_sha1_finish mbedtls_sha1_finish_ret
+#define vaga_sha256 mbedtls_sha256_ret
+#endif
+
+
+
+
+
+// 2. TIPOS E ESTADO
+struct MedidaTempo {
+    uint32_t n=0;
+    double media=0, m2=0, minimo=0, maximo=0;
+};
+struct DiagnosticoUri {
+    char connect[64]="", reboot[64]="", timeout[64]="";
+    const char *reason="aguardando_resposta_ONVIF";
+    bool observed=false, reusable=false, truncated=false;
+    int64_t observedUs=0;
+};
+struct Metricas {
+    DiagnosticoUri uriValidity;
+    uint32_t clockRequests=0, clockHits=0, uriRequests=0, uriHits=0, cacheRecoveries=0;
+    uint32_t downloads=0, diferentes=0, repetidos=0, erros=0;
+    uint32_t telegramOk=0, telegramFalhas=0;
+    int64_t primeiroJpeg=0, ultimoJpeg=0, ultimaDiferente=0;
+    uint32_t heapMin=UINT32_MAX, psramMin=UINT32_MAX;
+    uint32_t loopMaxUs=0;
+    MedidaTempo etapas[5], intervalo, intervaloDiferente, ciclo, painel, envio;
+};
+Metricas metricas;
+portMUX_TYPE mutexMetricas=portMUX_INITIALIZER_UNLOCKED;
+namespace onvif_xml {
+struct Fields {
+    std::string uri;
+    std::string invalidAfterConnect, invalidAfterReboot, timeout;
+    bool hasUri=false, hasConnect=false, hasReboot=false, hasTimeout=false;
+    int year=0, month=0, day=0, hour=-1, minute=-1, second=-1;
+};
+
+
+
+} // namespace onvif_xml
+class CameraClient {
+public:
+    bool begin();
+    bool snapshotUri(String &uri);
+    bool download(const String &uri,uint8_t *jpeg,size_t capacity,size_t &length);
+    bool syncClock();
+    void invalidateCache();
+    void handleFailure(bool uriOperation);
+    const char *error() const { return error_; }
+private:
+    bool soap(const char *path, const char *operation, const String &parameters, bool security);
+    bool request(const String &url, const String *body, const String &action,
+                 uint8_t *target, size_t capacity, size_t &length);
+    bool trusted(const String &url) const;
+    String endpoint(const char *path) const;
+    String securityHeader();
+    uint8_t *xml_=nullptr;
+    size_t xmlLength_=0;
+    int64_t epoch_=0, clockMicros_=0;
+    String cachedUri_;
+    bool clockReused_=false, uriReused_=false, recovering_=false;
+    const char *error_="inicializando";
+};
+namespace camera_detail {
+constexpr size_t XML_CAP = 16384;
+const char *DEVICE_NS = "http://www.onvif.org/ver10/device/wsdl";
+const char *MEDIA_NS = "http://www.onvif.org/ver10/media/wsdl";
+struct Sink { uint8_t *data; size_t cap, len; bool overflow; uint32_t started; String challenge; bool headers=false; };
+struct DesafioDigest { std::string realm,nonce,opaque,algorithm,qop; };
+using XmlFields = onvif_xml::Fields;
+
+}
+
+
+
+
+enum class Estado : uint8_t { Inconclusiva, Livre, Ocupada };
+struct Roi { float x=0, y=0, w=1, h=1; };
+struct Situacao {
+    Roi roi;
+    bool roiConfirmada=false, amostraValida=false;
+    uint32_t geracao=0, quadro=0, recebidoEm=0, diferenteEm=0;
+    unsigned largura=0, altura=0, alturaAmostra=0;
+    size_t jpegBytes=0;
+    time_t instante=0;
+    float probOcupada=0.5f;
+    Estado estado=Estado::Inconclusiva;
+    const char *motivo="inicializando";
+    uint32_t downloadMs=0, decodeMs=0, inferenciaMs=0;
+};
+struct Decodificacao { unsigned w,h; size_t escritos; uint32_t inicio; };
+struct Filtro { Estado candidato=Estado::Inconclusiva; unsigned contagem=0; uint32_t geracao=0; };
+// AUTH_MULTICLIENT_BEGIN
+// WebServer 3.3.0 troca seu unico nonce em requestAuthentication().
+// Reutilizamos o desafio por boot para navegador e coletor nao se invalidarem.
+// authenticate() continua verificando usuario/senha e resposta Digest no core.
+class ServidorPainel : public WebServer {
+public:
+    explicit ServidorPainel(uint16_t porta):WebServer(porta) {}
+    void desafiarDigest() {
+        if(!_snonce.length()) {
+            _srealm="Vaga CNN";
+            _snonce=_getRandomHexString();
+            _sopaque=_getRandomHexString();
+        }
+        sendHeader("WWW-Authenticate",String("Digest realm=\"")+_srealm+
+            "\", qop=\"auth\", nonce=\""+_snonce+"\", opaque=\""+_sopaque+"\"");
+        sendHeader("Cache-Control","no-store");
+        send(401,"text/plain","Autenticacao necessaria");
+    }
+};
+// AUTH_MULTICLIENT_END
+Situacao situacao;
+Filtro filtro;
+ServidorPainel servidor(80);
+Preferences preferencias;
+CameraClient camera;
+JPEGDEC decoder;
+SemaphoreHandle_t mutexDados=nullptr;
+TaskHandle_t trabalhador=nullptr;
+uint8_t *jpeg=nullptr,*fotoPainel=nullptr,*cinza=nullptr,*amostra=nullptr,*amostraPainel=nullptr;
+float *tensorA=nullptr,*tensorB=nullptr;
+std::atomic<bool> ocupado{false}, pronto{false}, falhaFatal{false}, autenticacaoBloqueada{false};
+std::atomic<bool> modeloOK{false};
+std::atomic<bool> falhaRecente{false};
+std::atomic<uint32_t> ultimaFalha{0};
+std::atomic<const char *> etapa{"inicializando"};
+String tokenPainel;
+bool nvsOK=false;
+uint32_t inicioCNN=0; // Somente a tarefa de camera usa o prazo de inferencia.
+// Controle em RAM: reiniciar a ESP desabilita a coleta. Arquivos ficam no PC.
+bool coletaAtiva=false, coletorVisto=false;
+uint32_t coletaIntervalo=240, coletorUltimo=0;
+String coletorResultado="Nenhum arquivo confirmado pelo coletor";
+
+struct AvisoTelegram {
+    uint8_t *foto=nullptr;
+    size_t tamanho=0;
+    uint32_t revisao=0,criado=0;
+    Estado estado=Estado::Inconclusiva;
+    uint32_t geracao=0;
+    char texto[700]={};
+};
+QueueHandle_t filaAvisos=nullptr;
+std::atomic<bool> tgOcupado{false},tgBloqueado{false};
+std::atomic<uint32_t> tgRevisao{0},tgConcluido{0},tgOk{0},tgErros{0};
+std::atomic<int> tgEstadoEntregue{-1};
+std::atomic<uint32_t> tgGeracaoEntregue{0};
+std::atomic<const char *> tgEtapa{"desabilitado"};
+bool tgPronto=false;
+struct RespostaTelegram { char dados[4096]={};size_t usados=0;bool overflow=false;uint32_t inicio=0; };
+
+// 3. DECLARACOES DAS FUNCOES
+void iniciarTelegramCNN();
+void atualizarTelegramCNN(uint32_t agora);
+void tarefaTelegramCNN(void *);
+esp_err_t respostaTelegramCNN(esp_http_client_event_t *e);
+bool enviarTelegramCNN(const AvisoTelegram &aviso,bool &permanente,uint32_t &espera);
+bool telegramConfigurado();
+namespace onvif_xml {
+inline std::string local(const std::string &s);
+inline bool decode(const std::string &s,std::string &out);
+inline bool parse(const unsigned char *data,size_t size,Fields &f);
+inline bool reusableUri(const Fields &f);
+inline DiagnosticoUri diagnoseUri(const Fields &f);
+}
+namespace camera_detail {
+esp_err_t receive(esp_http_client_event_t *e);
+String escaped(const String &s);
+String b64(const uint8_t *data,size_t length);
+bool lerDesafioDigest(const std::string &header,DesafioDigest &d);
+std::string hashDigest(const std::string &text,bool sha256);
+std::string citarDigest(const std::string &text);
+std::string autorizacaoDigest(const DesafioDigest &d,const std::string &user,const std::string &password,
+                             const std::string &uri,const std::string &cnonce);
+}
+
+
+bool alocarMemoria();
+void manterWifi(uint32_t agora);
+void agendarCaptura(uint32_t agora);
+void informarSerial(uint32_t agora);
+void configurarPainel();
+void carregarRoi();
+bool autorizar(bool escrita=false);
+bool roiValida(const Roi &r);
+void falhar(const char *motivo);
+void tarefaCamera(void *);
+void capturarEAnalisar();
+int receberBloco(JPEGDRAW *bloco);
+bool decodificar(size_t tamanho,unsigned &w,unsigned &h);
+bool dimensoesRecorte(unsigned w,unsigned h,const Roi &r,unsigned &altura);
+bool recortar(const uint8_t *imagem,unsigned w,unsigned h,const Roi &r,uint8_t *saida,unsigned &altura);
+bool inferir(const uint8_t *entrada,float &probabilidade);
+bool prazoCNN();
+const char *nomeEstado(Estado e);
+void resetarFiltro();
+Estado confirmar(Estado e);
+void servirStatus();
+void servirImagem(bool recorte);
+void salvarRoi();
+void controlarColeta();
+void consultarColeta();
+void servirParColeta();
+extern const char HTML[] PROGMEM;
+
+// 4. SETUP: hardware, memoria, configuracao e tarefa de camera.
+void setup() {
+    CONSOLE.begin(115200);
+    CONSOLE.println("\n[VAGA CNN] iniciando; console USB-UART");
+    if(String(WIFI_SSID).startsWith("PREENCHA") || String(CAMERA_PASSWORD).startsWith("PREENCHA") ||
+       String(PANEL_PASSWORD).startsWith("PREENCHA") || strlen(PANEL_PASSWORD)<8) {
+        falhaFatal=true;etapa="preencha_secrets_h";return;
+    }
+    setenv("TZ","UTC0",1);tzset();
+    mutexDados=xSemaphoreCreateMutex();
+    if(!mutexDados || !alocarMemoria() || !camera.begin()) {
+        falhaFatal=true;etapa="sem_memoria_PSRAM";return;
+    }
+    carregarRoi();
+    char token[33];for(int i=0;i<4;++i)snprintf(token+i*8,9,"%08lx",(unsigned long)esp_random());
+    tokenPainel=token;
+    // Inicializa esp-netif/lwIP antes de abrir o socket do painel.
+    // Abrir WebServer antes de WiFi.mode pode acessar um semaforo nulo.
+    if(!WiFi.mode(WIFI_STA)) {
+        falhaFatal=true;etapa="falha_inicializar_wifi";return;
+    }
+    WiFi.setAutoReconnect(true);WiFi.begin(WIFI_SSID,WIFI_PASSWORD);
+    configurarPainel();
+    if(xTaskCreatePinnedToCore(tarefaCamera,"vaga_cnn",16384,nullptr,1,&trabalhador,0)!=pdPASS) {
+        falhaFatal=true;etapa="falha_criar_tarefa";return;
+    }
+    iniciarTelegramCNN();
+    pronto=true;
+}
+
+// 5. LOOP: coordena; download, JPEG e CNN executam na tarefa de trabalho.
+void loop() {
+    uint32_t agora=millis();
+    if(pronto) {
+        manterWifi(agora);
+        servidor.handleClient();
+        agendarCaptura(agora);
+        atualizarTelegramCNN(millis());
+    }
+    informarSerial(agora);
+    // Cede uma fatia ao escalonador; nao determina o intervalo de captura.
+    vTaskDelay(1);
+}
+
+// 6. IMPLEMENTACAO DAS FUNCOES
+// CNN_PORTABLE_BEGIN: mesmo nucleo numerico usado no teste em computador.
+namespace cnn {
+// Keras Conv2D: NHWC, kernel [ky,kx,entrada,saida], valid, stride=2, ReLU.
+bool conv(const float *in,unsigned h,unsigned w,unsigned ci,float *out,unsigned co,
+          const float *pesos,const float *bias,bool (*continuar)()) {
+    unsigned oh=(h-3)/2+1,ow=(w-3)/2+1;
+    for(unsigned y=0;y<oh;++y) {
+        if(continuar && !continuar()) return false;
+        for(unsigned x=0;x<ow;++x) for(unsigned o=0;o<co;++o) {
+            float v=bias[o];
+            for(unsigned ky=0;ky<3;++ky) for(unsigned kx=0;kx<3;++kx)
+                for(unsigned c=0;c<ci;++c)
+                    v+=in[((y*2+ky)*w+x*2+kx)*ci+c]*pesos[((ky*3+kx)*ci+c)*co+o];
+            out[(y*ow+x)*co+o]=v>0?v:0;
+        }
+    }
+    return true;
+}
+bool executar(const uint8_t *input,float *a,float *b,float &p,bool (*continuar)()) {
+    const unsigned h=modelo::ALTURA,h1=(h-1)/2,h2=(h1-1)/2,h3=(h2-1)/2;
+    if(modelo::LARGURA!=96 || h<32 || h>192)return false;
+    for(unsigned i=0;i<96*h;++i)b[i]=input[i]/255.0f;
+    if(!conv(b,h,96,1,a,8,modelo::conv1_w,modelo::conv1_b,continuar) ||
+       !conv(a,h1,47,8,b,12,modelo::conv2_w,modelo::conv2_b,continuar) ||
+       !conv(b,h2,23,12,a,16,modelo::conv3_w,modelo::conv3_b,continuar))return false;
+    float medias[16]={};
+    for(unsigned i=0;i<h3*11;++i)for(unsigned c=0;c<16;++c)medias[c]+=a[i*16+c]/float(h3*11);
+    float z[2]={modelo::dense_b[0],modelo::dense_b[1]};
+    for(unsigned c=0;c<16;++c)for(unsigned k=0;k<2;++k)z[k]+=medias[c]*modelo::dense_w[c*2+k];
+    float maior=fmaxf(z[0],z[1]),a0=expf(z[0]-maior),a1=expf(z[1]-maior);
+    p=a1/(a0+a1);
+    return isfinite(p) && p>=0 && p<=1;
+}
+} // namespace cnn
+// CNN_PORTABLE_END
+
+bool alocarMemoria() {
+    if(!psramFound() || ESP.getPsramSize()<2*1024*1024)return false;
+    auto alloc=[](size_t n){return heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);};
+    jpeg=(uint8_t *)alloc(JPEG_CAP);fotoPainel=(uint8_t *)alloc(JPEG_CAP);
+    cinza=(uint8_t *)alloc(GRAY_CAP);
+    amostra=(uint8_t *)alloc(PIXELS);amostraPainel=(uint8_t *)alloc(PIXELS);
+    tensorA=(float *)alloc(((ALTURA_MAX-1)/2)*47*8*sizeof(float));tensorB=(float *)alloc(PIXELS*sizeof(float));
+    return jpeg && fotoPainel && cinza && amostra && amostraPainel && tensorA && tensorB;
+}
+bool roiValida(const Roi &r) {
+    return isfinite(r.x)&&isfinite(r.y)&&isfinite(r.w)&&isfinite(r.h)&&
+        r.x>=0&&r.y>=0&&r.w>0&&r.h>0&&r.x+r.w<=1.000001f&&r.y+r.h<=1.000001f;
+}
+void carregarRoi() {
+    nvsOK=preferencias.begin("vaga_cnn",false);
+    String identidade=String(CAMERA_HOST)+":"+CAMERA_HTTP_PORT+"/"+CAMERA_PROFILE;
+    Roi r;
+    if(nvsOK && preferencias.getString("camera","")==identidade &&
+       preferencias.getBytesLength("roi")==sizeof(r) && preferencias.getBytes("roi",&r,sizeof(r))==sizeof(r) && roiValida(r)) {
+        situacao.roi=r;situacao.roiConfirmada=true;
+    }
+}
+void manterWifi(uint32_t agora) {
+    static uint32_t tentativa=0;static bool anunciou=false;
+    if(WiFi.status()==WL_CONNECTED) {
+        if(!anunciou){CONSOLE.printf("[PAINEL] http://%s (admin)\n",WiFi.localIP().toString().c_str());anunciou=true;}
+    } else {
+        anunciou=false;
+        if(agora-tentativa>=WIFI_RETRY_MS){tentativa=agora;WiFi.reconnect();}
+    }
+}
+void agendarCaptura(uint32_t agora) {
+    static uint32_t ultima=0;
+    if(falhaFatal || autenticacaoBloqueada || ocupado || WiFi.status()!=WL_CONNECTED || agora-ultima<INTERVALO_MS)return;
+    if(falhaRecente && agora-ultimaFalha.load()<INTERVALO_MS)return;
+    ultima=agora;ocupado=true;xTaskNotifyGive(trabalhador);
+}
+const char *nomeEstado(Estado e) {return e==Estado::Livre?"livre":e==Estado::Ocupada?"ocupada":"inconclusiva";}
+void informarSerial(uint32_t agora) {
+    static uint32_t ultima=0;if(agora-ultima<10000)return;ultima=agora;
+    CONSOLE.printf("[CNN] etapa=%s wifi=%s modelo=%s heap=%u psram=%u\n",etapa.load(),
+        WiFi.status()==WL_CONNECTED?"conectado":"desconectado",modeloOK?modelo::ID:"nao_habilitado",
+        (unsigned)ESP.getFreeHeap(),(unsigned)ESP.getFreePsram());
+}
+void resetarFiltro(){filtro.candidato=Estado::Inconclusiva;filtro.contagem=0;}
+Estado confirmar(Estado e) {
+    if(e==Estado::Inconclusiva){resetarFiltro();return e;}
+    if(e!=filtro.candidato){filtro.candidato=e;filtro.contagem=1;}else if(filtro.contagem<CONFIRMACOES)++filtro.contagem;
+    return filtro.contagem>=CONFIRMACOES?e:Estado::Inconclusiva;
+}
+void falhar(const char *motivo) {
+    ultimaFalha=millis();falhaRecente=true;
+    resetarFiltro();xSemaphoreTake(mutexDados,portMAX_DELAY);
+    situacao.estado=Estado::Inconclusiva;situacao.motivo=motivo;situacao.amostraValida=false;
+    xSemaphoreGive(mutexDados);etapa=motivo;
+}
+bool prazoCNN() {vTaskDelay(1);return millis()-inicioCNN<LIMITE_CNN_MS;}
+bool inferir(const uint8_t *entrada,float &p) {inicioCNN=millis();return cnn::executar(entrada,tensorA,tensorB,p,prazoCNN);}
+void tarefaCamera(void *) {
+    if(modelo::TREINADO) {
+        float p=0;
+        bool ok=modelo::VERSAO==2 && modelo::LIMIAR_LIVRE>0 && modelo::LIMIAR_OCUPADA<1 &&
+            modelo::LIMIAR_LIVRE<modelo::LIMIAR_OCUPADA && inferir(modelo::teste_imagem,p) &&
+            fabsf(p-modelo::teste_probabilidade)<0.001f;
+        modeloOK=ok;CONSOLE.printf("[MODELO] autoteste=%s\n",ok?"ok":"falhou");
+    }
+    for(;;){ulTaskNotifyTake(pdTRUE,portMAX_DELAY);capturarEAnalisar();ocupado=false;}
+}
+int receberBloco(JPEGDRAW *b) {
+    auto &d=*(Decodificacao *)b->pUser;
+    if(millis()-d.inicio>LIMITE_DECODE_MS || b->iBpp!=8 || b->x<0 || b->y<0 ||
+       b->iWidthUsed<=0 || b->iWidthUsed>b->iWidth || b->iHeight<=0 ||
+       (unsigned)(b->x+b->iWidthUsed)>d.w || (unsigned)(b->y+b->iHeight)>d.h)return 0;
+    for(int y=0;y<b->iHeight;++y)memcpy(cinza+(b->y+y)*d.w+b->x,((uint8_t *)b->pPixels)+y*b->iWidth,b->iWidthUsed);
+    if(b->x==0)vTaskDelay(1); // Cede CPU periodicamente durante a decodificacao.
+    d.escritos+=(size_t)b->iWidthUsed*b->iHeight;return 1;
+}
+bool decodificar(size_t n,unsigned &w,unsigned &h) {
+    if(!decoder.openRAM(jpeg,(int)n,receberBloco))return false;
+    w=decoder.getWidth();h=decoder.getHeight();
+    if(!w||!h||w>1280||h>720||(size_t)w*h>GRAY_CAP){decoder.close();return false;}
+    Decodificacao d{w,h,0,millis()};decoder.setUserPointer(&d);decoder.setPixelType(EIGHT_BIT_GRAYSCALE);
+    int ok=decoder.decode(0,0,0);decoder.close();return ok && d.escritos==(size_t)w*h;
+}
+// PREPROCESS_BEGIN
+bool dimensoesRecorte(unsigned w,unsigned h,const Roi &r,unsigned &altura) {
+    altura=0;if(!roiValida(r)||!w||!h)return false;
+    unsigned x0=(unsigned)(r.x*w),y0=(unsigned)(r.y*h);
+    unsigned x1=(unsigned)((r.x+r.w)*w),y1=(unsigned)((r.y+r.h)*h);
+    if(x1>w)x1=w;if(y1>h)y1=h;
+    if(x1<=x0||y1<=y0||x1-x0<ENTRADA)return false;
+    unsigned rw=x1-x0,rh=y1-y0;
+    altura=(rh*ENTRADA+rw/2)/rw;
+    return altura>=ALTURA_MIN && altura<=ALTURA_MAX;
+}
+bool recortar(const uint8_t *img,unsigned w,unsigned h,const Roi &r,uint8_t *out,unsigned &altura) {
+    if(!img||!out||!dimensoesRecorte(w,h,r,altura))return false;
+    unsigned x0=(unsigned)(r.x*w),y0=(unsigned)(r.y*h);
+    unsigned x1=(unsigned)((r.x+r.w)*w),y1=(unsigned)((r.y+r.h)*h);
+    if(x1>w)x1=w;if(y1>h)y1=h;
+    for(unsigned y=0;y<altura;++y)for(unsigned x=0;x<ENTRADA;++x){
+        unsigned ax=x0+x*(x1-x0)/ENTRADA,bx=x0+(x+1)*(x1-x0)/ENTRADA;
+        unsigned ay=y0+y*(y1-y0)/altura,by=y0+(y+1)*(y1-y0)/altura;
+        uint32_t soma=0,n=0;for(unsigned yy=ay;yy<by;++yy)for(unsigned xx=ax;xx<bx;++xx){soma+=img[yy*w+xx];++n;}
+        out[y*ENTRADA+x]=(uint8_t)(soma/n);
+    }
+    return true;
+}
+// PREPROCESS_END
+void capturarEAnalisar() {
+    static uint8_t hashAnterior[32]={};static bool temAnterior=false;
+    static uint32_t diferenteEm=0,ultimaImagem=0;
+    Situacao base;
+    xSemaphoreTake(mutexDados,portMAX_DELAY);base=situacao;xSemaphoreGive(mutexDados);
+    if(base.geracao!=filtro.geracao || millis()-ultimaImagem>OBSOLETO_MS){resetarFiltro();filtro.geracao=base.geracao;}
+    etapa="horario_ONVIF";
+    if(!camera.syncClock()){camera.handleFailure(true);falhar(camera.error());if(!strcmp(camera.error(),"autenticacao_camera"))autenticacaoBloqueada=true;return;}
+    String uri;etapa="URL_ONVIF";
+    if(!camera.snapshotUri(uri)){camera.handleFailure(true);falhar(camera.error());if(!strcmp(camera.error(),"autenticacao_camera"))autenticacaoBloqueada=true;return;}
+    etapa="download_JPEG";size_t n=0;uint32_t inicio=millis();
+    if(!camera.download(uri,jpeg,JPEG_CAP,n)){camera.handleFailure(false);falhar(camera.error());if(!strcmp(camera.error(),"autenticacao_camera"))autenticacaoBloqueada=true;return;}
+    uint32_t download=millis()-inicio;
+    uint8_t hash[32];vaga_sha256(jpeg,n,hash,0);
+    bool nova=!temAnterior || memcmp(hash,hashAnterior,32)!=0;
+    if(nova){memcpy(hashAnterior,hash,32);temAnterior=true;diferenteEm=millis();}
+    if(!nova && millis()-diferenteEm>OBSOLETO_MS){falhar("JPEG_repetido_por_30s");return;}
+    etapa="decodificando";unsigned w=0,h=0;inicio=millis();
+    if(!decodificar(n,w,h)){falhar("JPEG_invalido_ou_resolucao_acima_limite");return;}
+    uint32_t decode=millis()-inicio;ultimaImagem=millis();
+    unsigned alturaAmostra=0;
+    bool recorte=base.roiConfirmada && recortar(cinza,w,h,base.roi,amostra,alturaAmostra);
+    Estado estado=Estado::Inconclusiva;const char *motivo="selecione_ROI";float p=0.5f;uint32_t tempo=0;
+    if(base.roiConfirmada && !recorte)motivo="ROI_largura_min96_altura_saida32a192";
+    if(recorte) {
+        if(!modelo::TREINADO)motivo="sem_modelo_treinado";
+        else if(!modeloOK)motivo="modelo_falhou_autoteste";
+        else if(alturaAmostra!=modelo::ALTURA)motivo="dimensoes_diferentes_do_modelo";
+        else {
+            etapa="inferindo_CNN";inicio=millis();
+            bool ok=inferir(amostra,p);tempo=millis()-inicio;
+            if(!ok){motivo="falha_ou_prazo_CNN";resetarFiltro();}
+            else if(!LIBERAR_CLASSIFICACAO){motivo="modelo_aguarda_validacao_local";resetarFiltro();}
+            else {
+                Estado candidato=p<=modelo::LIMIAR_LIVRE?Estado::Livre:p>=modelo::LIMIAR_OCUPADA?Estado::Ocupada:Estado::Inconclusiva;
+                if(nova)estado=confirmar(candidato);
+                else estado=base.estado;
+                motivo=candidato==Estado::Inconclusiva?"pontuacao_ambigua":estado==Estado::Inconclusiva?"confirmando_quadros":"CNN";
+            }
+        }
+    }
+    xSemaphoreTake(mutexDados,portMAX_DELAY);
+    if(situacao.geracao!=base.geracao){xSemaphoreGive(mutexDados);resetarFiltro();etapa="ROI_alterada";return;}
+    memcpy(fotoPainel,jpeg,n);if(recorte)memcpy(amostraPainel,amostra,ENTRADA*alturaAmostra);
+    situacao.alturaAmostra=recorte?alturaAmostra:0;
+    situacao.jpegBytes=n;situacao.amostraValida=recorte;situacao.largura=w;situacao.altura=h;
+    situacao.instante=time(nullptr);
+    ++situacao.quadro;situacao.recebidoEm=millis();situacao.diferenteEm=diferenteEm;
+    situacao.estado=estado;situacao.motivo=motivo;situacao.probOcupada=p;
+    situacao.downloadMs=download;situacao.decodeMs=decode;situacao.inferenciaMs=tempo;
+    uint32_t quadro=situacao.quadro;xSemaphoreGive(mutexDados);
+    CONSOLE.printf("[DECISAO] quadro=%lu JPEG=%ux%u estado=%s p_ocupada=%.4f motivo=%s inferencia=%lums\n",
+        (unsigned long)quadro,w,h,nomeEstado(estado),p,motivo,(unsigned long)tempo);
+    falhaRecente=false;etapa="aguardando";
+}
+bool autorizar(bool escrita) {
+    if(!servidor.authenticate("admin",PANEL_PASSWORD)){servidor.desafiarDigest();return false;}
+    if(escrita && servidor.header("X-Vaga-Token")!=tokenPainel){servidor.send(403,"text/plain","Atualize a pagina.");return false;}
+    return true;
+}
+void servirStatus() {
+    if(!autorizar())return;
+    Situacao s;xSemaphoreTake(mutexDados,portMAX_DELAY);s=situacao;xSemaphoreGive(mutexDados);
+    if(WiFi.status()!=WL_CONNECTED || !s.quadro || millis()-s.recebidoEm>OBSOLETO_MS || millis()-s.diferenteEm>OBSOLETO_MS){s.estado=Estado::Inconclusiva;s.motivo="imagem_ausente_ou_antiga";}
+    cJSON *j=cJSON_CreateObject();if(!j){servidor.send(503);return;}
+    cJSON_AddStringToObject(j,"state",nomeEstado(s.estado));cJSON_AddStringToObject(j,"reason",s.motivo);
+    cJSON_AddStringToObject(j,"stage",etapa.load());cJSON_AddStringToObject(j,"model",modelo::ID);
+    cJSON_AddBoolToObject(j,"model_ready",modeloOK && LIBERAR_CLASSIFICACAO);
+    cJSON_AddNumberToObject(j,"p_occupied",s.probOcupada);cJSON_AddNumberToObject(j,"frame",s.quadro);
+    cJSON_AddNumberToObject(j,"width",s.largura);cJSON_AddNumberToObject(j,"height",s.altura);
+    cJSON_AddNumberToObject(j,"sample_width",96);cJSON_AddNumberToObject(j,"sample_height",s.alturaAmostra);
+    cJSON_AddStringToObject(j,"telegram",tgEtapa.load());
+    cJSON_AddNumberToObject(j,"telegram_ok",tgOk.load());
+    cJSON_AddNumberToObject(j,"telegram_erros",tgErros.load());
+    cJSON_AddBoolToObject(j,"telegram_pendente",tgOcupado.load());
+    cJSON_AddNumberToObject(j,"age_ms",millis()-s.recebidoEm);
+    cJSON_AddNumberToObject(j,"download_ms",s.downloadMs);cJSON_AddNumberToObject(j,"decode_ms",s.decodeMs);
+    cJSON_AddNumberToObject(j,"inference_ms",s.inferenciaMs);cJSON_AddNumberToObject(j,"free_psram",ESP.getFreePsram());
+    cJSON *r=cJSON_AddObjectToObject(j,"roi");cJSON_AddNumberToObject(r,"x",s.roi.x);cJSON_AddNumberToObject(r,"y",s.roi.y);cJSON_AddNumberToObject(r,"w",s.roi.w);cJSON_AddNumberToObject(r,"h",s.roi.h);
+    char *body=cJSON_PrintUnformatted(j);cJSON_Delete(j);if(!body){servidor.send(503);return;}
+    servidor.sendHeader("Cache-Control","no-store");servidor.send(200,"application/json",body);free(body);
+}
+void servirImagem(bool recorte) {
+    if(!autorizar())return;
+    xSemaphoreTake(mutexDados,portMAX_DELAY);Situacao s=situacao;
+    char header[64];snprintf(header,sizeof(header),"P5\n# vaga-proporcional-v2\n96 %u\n255\n",s.alturaAmostra);
+    size_t prefix=recorte?strlen(header):0;
+    bool ok=s.quadro && millis()-s.recebidoEm<=OBSOLETO_MS && millis()-s.diferenteEm<=OBSOLETO_MS && (!recorte || s.amostraValida);
+    size_t n=recorte?ENTRADA*s.alturaAmostra:s.jpegBytes;
+    uint8_t *copy=ok?(uint8_t *)heap_caps_malloc(n+prefix,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):nullptr;
+    if(copy){if(prefix)memcpy(copy,header,prefix);memcpy(copy+prefix,recorte?amostraPainel:fotoPainel,n);}
+    xSemaphoreGive(mutexDados);
+    if(!copy){servidor.send(ok?503:409,"text/plain",ok?"Sem memoria temporaria":"Aguarde imagem atual e ROI valida");return;}
+    char roi[100];snprintf(roi,sizeof(roi),"%.7f,%.7f,%.7f,%.7f",s.roi.x,s.roi.y,s.roi.w,s.roi.h);
+    servidor.sendHeader("X-ROI",roi);servidor.sendHeader("X-Frame-Id",String(s.quadro));
+    servidor.sendHeader("X-Source-Size",String(s.largura)+"x"+s.altura);
+    servidor.sendHeader("Cache-Control","no-store");
+    if(recorte)servidor.sendHeader("Content-Disposition","attachment; filename=amostra.pgm");
+    servidor.send_P(200,recorte?"image/x-portable-graymap":"image/jpeg",(const char *)copy,n+prefix);free(copy);
+}
+void salvarRoi() {
+    if(!autorizar(true))return;
+    Roi r;const char *keys[]={"x","y","w","h"};float *values[]={&r.x,&r.y,&r.w,&r.h};
+    for(unsigned i=0;i<4;++i){if(!servidor.hasArg(keys[i])){servidor.send(400);return;}String text=servidor.arg(keys[i]);char *end;*values[i]=strtof(text.c_str(),&end);if(end==text.c_str()||*end){servidor.send(400);return;}}
+    if(!roiValida(r)){servidor.send(400,"text/plain","ROI fora dos limites");return;}
+    xSemaphoreTake(mutexDados,portMAX_DELAY);unsigned w=situacao.largura,h=situacao.altura;xSemaphoreGive(mutexDados);
+    unsigned ah=0;
+    if(!dimensoesRecorte(w,h,r,ah)){servidor.send(400,"text/plain","ROI exige largura original >=96 e altura proporcional entre 32 e 192 pixels. Ajuste a selecao.");return;}
+    if(coletaAtiva){servidor.send(409,"text/plain","Desabilite a coleta antes de alterar a ROI.");return;}
+    String identidade=String(CAMERA_HOST)+":"+CAMERA_HTTP_PORT+"/"+CAMERA_PROFILE;
+    if(!nvsOK || preferencias.putBytes("roi",&r,sizeof(r))!=sizeof(r) || !preferencias.putString("camera",identidade)) {servidor.send(500,"text/plain","Falha ao salvar ROI");return;}
+    xSemaphoreTake(mutexDados,portMAX_DELAY);situacao.roi=r;situacao.roiConfirmada=true;++situacao.geracao;
+    situacao.estado=Estado::Inconclusiva;situacao.motivo="ROI_alterada";situacao.amostraValida=false;xSemaphoreGive(mutexDados);
+    servidor.send(200,"text/plain","ROI salva. Aguarde a proxima captura; mudanca de enquadramento exige revalidar o modelo.");
+}
+void configurarPainel() {
+    const char *headers[]={"X-Vaga-Token"};servidor.collectHeaders(headers,1);
+    servidor.on("/",HTTP_GET,[]{if(autorizar()){String page=FPSTR(HTML);page.replace("%TOKEN_HTML%",tokenPainel);servidor.send(200,"text/html; charset=utf-8",page);}});
+    servidor.on("/api/status",HTTP_GET,servirStatus);
+    servidor.on("/frame.jpg",HTTP_GET,[]{servirImagem(false);});
+    servidor.on("/sample.pgm",HTTP_GET,[]{servirImagem(true);});
+    servidor.on("/api/roi",HTTP_POST,salvarRoi);
+    servidor.on("/api/coleta",HTTP_POST,controlarColeta);
+    servidor.on("/api/coleta",HTTP_GET,consultarColeta);
+    servidor.on("/api/coleta/par",HTTP_GET,servirParColeta);
+    servidor.on("/api/coleta/retorno",HTTP_POST,[]{
+        if(!autorizar(true))return;
+        coletorUltimo=millis();coletorVisto=true;
+        coletorResultado=servidor.arg("resultado").substring(0,180);
+        servidor.send(200,"text/plain","OK");
+    });
+    servidor.onNotFound([]{servidor.send(404);});servidor.begin();
+}
+const char HTML[] PROGMEM=R"HTML(<!doctype html><html lang="pt-br"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Vaga CNN</title><style>body{font:16px system-ui;max-width:960px;margin:24px auto;padding:12px;background:#f4f6fa}canvas{width:100%;border:1px solid #777;touch-action:none}button,a{padding:10px;margin:6px;display:inline-block}pre{white-space:pre-wrap}input{width:70px}</style>
+<h1>Vaga: classificador CNN</h1><p>Arraste para delimitar a vaga. Largura original mínima: 96 pixels. A saída terá largura 96 e altura proporcional (32 a 192), sem margens nem deformação. Salve antes de coletar. Não altere a região durante uma sessão.</p>
+<canvas id="view" width="640" height="360"></canvas><p id="roi"></p><button id="save">Salvar região</button><button id="refresh">Atualizar foto</button><a href="/sample.pgm">Baixar entrada da CNN (PGM)</a>
+<p id="msg"></p><pre id="status"></pre><p>Sem modelo treinado e validado, a resposta permanece inconclusiva. A pontuação da rede não é garantia de acerto. Envia mudanças estáveis ao Telegram quando configurado. Não identifica recarga ou LEDs.</p>
+<h2>Coleta automática no computador</h2>
+<p>Mantenha coletar_automatico.py rodando em um computador ligado, sem suspensão e na mesma rede. Fechar esta página não interrompe o coletor. O celular apenas controla a coleta; os arquivos ficam no computador.</p>
+<label>Intervalo em segundos (mínimo 30): <input id="intervalo" type="number" min="30" max="86400" value="240"></label>
+<button id="coletaOn">Habilitar / aplicar intervalo</button><button id="coletaOff">Desabilitar coleta</button><p id="coletaInfo"></p>
+<script>
+const token='%TOKEN_HTML%',c=document.getElementById('view'),ctx=c.getContext('2d');let image=null,start=null,roi={x:0,y:0,w:1,h:1},editando=false;
+function desenhar(){if(!image)return;ctx.drawImage(image,0,0);ctx.strokeStyle='#00e5ff';ctx.lineWidth=3;ctx.strokeRect(roi.x*c.width,roi.y*c.height,roi.w*c.width,roi.h*c.height);const rw=Math.min(c.width,Math.floor((roi.x+roi.w)*c.width))-Math.floor(roi.x*c.width),rh=Math.min(c.height,Math.floor((roi.y+roi.h)*c.height))-Math.floor(roi.y*c.height),ah=rw?Math.floor((rh*96+Math.floor(rw/2))/rw):0;document.getElementById('roi').textContent=JSON.stringify(roi)+' | Recorte aproximado: '+rw+' × '+rh+' → 96 × '+ah+((rw<96||ah<32||ah>192)?' — fora dos limites':' — proporcional (dimensões finais confirmadas após salvar/capturar)')}
+function ponto(e){const b=c.getBoundingClientRect();return{x:Math.min(1,Math.max(0,(e.clientX-b.left)/b.width)),y:Math.min(1,Math.max(0,(e.clientY-b.top)/b.height))}}
+c.onpointerdown=e=>{start=ponto(e);editando=true;c.setPointerCapture(e.pointerId)};
+c.onpointermove=e=>{if(!start)return;let p=ponto(e);roi={x:Math.min(p.x,start.x),y:Math.min(p.y,start.y),w:Math.abs(p.x-start.x),h:Math.abs(p.y-start.y)};desenhar()};c.onpointerup=()=>{start=null};
+let carregandoFoto=false;
+async function foto(){if(carregandoFoto)return;carregandoFoto=true;const botao=document.getElementById('refresh'),msg=document.getElementById('msg'),controle=new AbortController();botao.disabled=true;msg.textContent='Carregando foto...';let url=null;const prazo=setTimeout(()=>controle.abort(),15000);try{const r=await fetch('/frame.jpg',{cache:'no-store',signal:controle.signal});if(!r.ok)throw Error(await r.text());if(!(r.headers.get('Content-Type')||'').includes('image/jpeg'))throw Error('Resposta não é JPEG');url=URL.createObjectURL(await r.blob());const im=new Image();im.src=url;await im.decode();image=im;c.width=im.naturalWidth;c.height=im.naturalHeight;desenhar();msg.textContent='Foto atualizada.'}catch(e){msg.textContent='Foto não atualizada: '+(e.name==='AbortError'?'tempo de espera excedido':e.message)+(image?' — mantendo a foto anterior.':'')}finally{clearTimeout(prazo);if(url)URL.revokeObjectURL(url);carregandoFoto=false;botao.disabled=false}}
+document.getElementById('save').onclick=async()=>{try{const r=await fetch('/api/roi',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams(roi)});document.getElementById('msg').textContent=await r.text();if(r.ok)editando=false}catch(e){document.getElementById('msg').textContent=e.message}};
+document.getElementById('refresh').onclick=foto;
+async function configurarColeta(ativa){try{const r=await fetch('/api/coleta',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams({ativa:ativa?'1':'0',intervalo:document.getElementById('intervalo').value})});if(!r.ok)throw Error(await r.text());await lerColeta()}catch(e){document.getElementById('coletaInfo').textContent=e.message}}
+document.getElementById('coletaOn').onclick=()=>configurarColeta(true);
+document.getElementById('coletaOff').onclick=()=>configurarColeta(false);
+async function lerColeta(){const r=await fetch('/api/coleta');if(!r.ok)throw Error('Falha ao consultar coleta');const s=await r.json();document.getElementById('coletaInfo').textContent=(s.enabled?'Habilitada':'Desabilitada')+' | intervalo '+s.interval_s+' s | coletor '+(s.collector_online?'conectado':'ausente: nenhum salvamento garantido')+' | '+s.result;}
+async function atualizarColeta(){try{await lerColeta()}catch(e){document.getElementById('coletaInfo').textContent=e.message}finally{setTimeout(atualizarColeta,5000)}}atualizarColeta();
+async function status(){try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error('Painel indisponível');const s=await r.json();document.getElementById('status').textContent=JSON.stringify(s,null,2);if(!editando){roi=s.roi;desenhar()}}catch(e){document.getElementById('status').textContent=e.message}finally{setTimeout(status,2000)}}
+status();foto();</script></html>)HTML";
+
+// Transporte ONVIF/Digest reutilizado da versao validada do projeto.
+void controlarColeta() {
+    if(!autorizar(true))return;
+    String valor=servidor.arg("intervalo");char *fim=nullptr;
+    long segundos=strtol(valor.c_str(),&fim,10);
+    if(!valor.length() || *fim || segundos<30 || segundos>86400 ||
+       (servidor.arg("ativa")!="0" && servidor.arg("ativa")!="1")) {
+        servidor.send(400,"text/plain","Use intervalo inteiro de 30 a 86400 segundos.");return;
+    }
+    coletaIntervalo=segundos;coletaAtiva=servidor.arg("ativa")=="1";
+    servidor.send(200,"text/plain","OK");
+}
+void consultarColeta() {
+    if(!autorizar())return;
+    // Somente o processo coletor apresenta esse token; visitas ao painel nao contam como coletor.
+    bool agente=servidor.hasArg("agente") && servidor.header("X-Vaga-Token")==tokenPainel;
+    if(agente){coletorVisto=true;coletorUltimo=millis();}
+    cJSON *j=cJSON_CreateObject();if(!j){servidor.send(503);return;}
+    cJSON_AddBoolToObject(j,"enabled",coletaAtiva);
+    cJSON_AddNumberToObject(j,"interval_s",coletaIntervalo);
+    cJSON_AddBoolToObject(j,"collector_online",coletorVisto && millis()-coletorUltimo<15000);
+    cJSON_AddStringToObject(j,"result",coletorResultado.c_str());
+    // Endpoint ja exige a senha Digest do painel.
+    cJSON_AddStringToObject(j,"token",tokenPainel.c_str());
+    char *body=cJSON_PrintUnformatted(j);cJSON_Delete(j);
+    if(!body){servidor.send(503);return;}
+    servidor.sendHeader("Cache-Control","no-store");servidor.send(200,"application/json",body);free(body);
+}
+void servirParColeta() {
+    if(!autorizar())return;
+    if(!coletaAtiva){servidor.send(409,"text/plain","Coleta desabilitada");return;}
+    // Copia os DOIS arquivos sob o mesmo mutex: nunca mistura quadros/ROIs.
+    xSemaphoreTake(mutexDados,portMAX_DELAY);Situacao s=situacao;
+    char pgm[64];snprintf(pgm,sizeof(pgm),"P5\n# vaga-proporcional-v2\n96 %u\n255\n",s.alturaAmostra);
+    size_t cab=strlen(pgm),pixels=ENTRADA*s.alturaAmostra;
+    bool ok=s.quadro && s.amostraValida && s.jpegBytes &&
+        millis()-s.recebidoEm<=OBSOLETO_MS && millis()-s.diferenteEm<=OBSOLETO_MS;
+    size_t n=cab+pixels+s.jpegBytes;
+    uint8_t *copy=ok?(uint8_t *)heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):nullptr;
+    if(copy){memcpy(copy,pgm,cab);memcpy(copy+cab,amostraPainel,pixels);memcpy(copy+cab+pixels,fotoPainel,s.jpegBytes);}
+    uint32_t idade=millis()-s.recebidoEm;
+    xSemaphoreGive(mutexDados);
+    if(!copy){servidor.send(ok?503:409,"text/plain",ok?"Sem memoria para o par":"Aguarde quadro recente e ROI valida");return;}
+    char roi[100];snprintf(roi,sizeof(roi),"%.7f,%.7f,%.7f,%.7f",s.roi.x,s.roi.y,s.roi.w,s.roi.h);
+    servidor.sendHeader("X-ROI",roi);servidor.sendHeader("X-Frame-Id",String(s.quadro));
+    servidor.sendHeader("X-Source-Size",String(s.largura)+"x"+s.altura);
+    servidor.sendHeader("X-Frame-Age-Ms",String(idade));
+    servidor.sendHeader("X-PGM-Bytes",String(cab+pixels));servidor.sendHeader("Cache-Control","no-store");
+    servidor.send_P(200,"application/octet-stream",(const char *)copy,n);free(copy);
+}
+namespace camera_detail {
+using onvif_xml::parse;
+// HTTP_RESPONSE_GUARD_BEGIN
+// ESP_FAIL tambem pode encerrar um desafio Digest legitimo (sem retry no SDK).
+// Somente cabecalhos novos permitem interpretar 401/403 como rejeicao real.
+bool respostaHttpAtual(esp_err_t result,int status,bool headers) {
+    return headers && (result==ESP_OK ||
+        (result==ESP_FAIL && (status==401 || status==403)));
+}
+// HTTP_RESPONSE_GUARD_END
+esp_err_t receive(esp_http_client_event_t *e) {
+    Sink *s=static_cast<Sink *>(e->user_data);
+    if(millis()-s->started>HTTP_TOTAL_MS) return ESP_FAIL;
+    if (e->event_id==HTTP_EVENT_HEADERS_SENT) { s->len=0; s->overflow=false; s->challenge=""; s->headers=false; }
+    if (e->event_id==HTTP_EVENT_ON_HEADER) s->headers=true;
+    if(e->event_id==HTTP_EVENT_ON_HEADER && e->header_key && e->header_value &&
+       !strcasecmp(e->header_key,"WWW-Authenticate")) {
+        if(strlen(e->header_value)>4096) return ESP_FAIL;
+        if(!strncasecmp(e->header_value,"Digest ",7)) s->challenge=e->header_value;
+    }
+    if (e->event_id==HTTP_EVENT_ON_DATA &&
+        (esp_http_client_get_status_code(e->client)==200 || esp_http_client_get_status_code(e->client)==400)) {
+        if (e->data_len<0 || (size_t)e->data_len>s->cap-s->len) { s->overflow=true; return ESP_FAIL; }
+        memcpy(s->data+s->len,e->data,e->data_len); s->len+=e->data_len;
+    }
+    return ESP_OK;
+}
+// Digest do snapshot e calculado aqui, independente do suporte compilado no SDK.
+// Faz somente uma resposta ao desafio; nenhuma tentativa com senhas alternativas.
+bool lerDesafioDigest(const std::string &header,DesafioDigest &d) {
+    if(header.size()>4096 || header.size()<7 || strncasecmp(header.c_str(),"Digest ",7)) return false;
+    size_t p=7;d=DesafioDigest{};
+    while(p<header.size()) {
+        while(p<header.size() && (header[p]==',' || isspace((unsigned char)header[p]))) ++p;
+        if(p==header.size()) break;
+        size_t begin=p;
+        while(p<header.size() && (isalnum((unsigned char)header[p]) || header[p]=='-' || header[p]=='_')) ++p;
+        if(p==begin) return false;
+        std::string key=header.substr(begin,p-begin),value;
+        for(char &c:key) c=tolower((unsigned char)c);
+        while(p<header.size() && isspace((unsigned char)header[p])) ++p;
+        if(p==header.size() || header[p++]!='=') return false;
+        while(p<header.size() && isspace((unsigned char)header[p])) ++p;
+        if(p==header.size()) return false;
+        if(header[p]=='"') {
+            ++p;bool closed=false;
+            while(p<header.size()) {
+                char c=header[p++];
+                if(c=='"') {closed=true;break;}
+                if(c=='\\') {if(p==header.size())return false;c=header[p++];}
+                if((unsigned char)c<32 || c==127) return false;
+                value+=c;
+            }
+            if(!closed) return false;
+        } else {
+            begin=p;while(p<header.size() && header[p]!=',' && !isspace((unsigned char)header[p])) ++p;
+            value=header.substr(begin,p-begin);
+        }
+        if(key=="realm") d.realm=value;else if(key=="nonce")d.nonce=value;
+        else if(key=="opaque")d.opaque=value;else if(key=="algorithm")d.algorithm=value;
+        else if(key=="qop")d.qop=value;
+        else if(key=="userhash" && value=="true") return false;
+        while(p<header.size() && isspace((unsigned char)header[p])) ++p;
+        if(p<header.size() && header[p]!=',') return false;
+    }
+    if(d.nonce.empty()) return false;
+    if(d.algorithm.empty())d.algorithm="MD5";
+    if(d.algorithm!="MD5" && d.algorithm!="MD5-sess" && d.algorithm!="SHA-256" && d.algorithm!="SHA-256-sess")return false;
+    if(!d.qop.empty()) {
+        bool auth=false;size_t start=0;
+        do {
+            size_t end=d.qop.find(',',start);if(end==std::string::npos)end=d.qop.size();
+            std::string item=d.qop.substr(start,end-start);
+            size_t first=item.find_first_not_of(" \t"),last=item.find_last_not_of(" \t");
+            if(first!=std::string::npos && item.substr(first,last-first+1)=="auth")auth=true;
+            start=end+1;
+        } while(start<d.qop.size());
+        if(!auth)return false;
+        d.qop="auth";
+    }
+    return true;
+}
+std::string hashDigest(const std::string &text,bool sha256) {
+    unsigned char hash[32];
+    const mbedtls_md_info_t *info=mbedtls_md_info_from_type(sha256?MBEDTLS_MD_SHA256:MBEDTLS_MD_MD5);
+    if(!info || mbedtls_md(info,(const unsigned char *)text.data(),text.size(),hash)) return "";
+    char hex[65];size_t n=sha256?32:16;
+    for(size_t i=0;i<n;++i)snprintf(hex+2*i,3,"%02x",hash[i]);
+    return hex;
+}
+std::string citarDigest(const std::string &text) {
+    std::string result="\"";
+    for(char c:text) {if((unsigned char)c<32 || c==127)return "";if(c=='"' || c=='\\')result+='\\';result+=c;}
+    return result+'"';
+}
+std::string autorizacaoDigest(const DesafioDigest &d,const std::string &user,const std::string &password,
+                             const std::string &uri,const std::string &cnonce) {
+    bool sha=d.algorithm=="SHA-256" || d.algorithm=="SHA-256-sess";
+    bool sess=d.algorithm=="MD5-sess" || d.algorithm=="SHA-256-sess";
+    std::string a1=hashDigest(user+":"+d.realm+":"+password,sha);
+    if(a1.empty())return "";
+    if(sess)a1=hashDigest(a1+":"+d.nonce+":"+cnonce,sha);
+    std::string a2=hashDigest("GET:"+uri,sha);
+    if(a1.empty() || a2.empty())return "";
+    std::string response=hashDigest(a1+":"+d.nonce+":"+(d.qop.empty()?"":"00000001:"+cnonce+":auth:")+a2,sha);
+    if(response.empty())return "";
+    std::string u=citarDigest(user),r=citarDigest(d.realm),n=citarDigest(d.nonce),path=citarDigest(uri);
+    if(u.empty() || r.empty() || n.empty() || path.empty())return "";
+    std::string auth="Digest username="+u+", realm="+r+", nonce="+n+", uri="+path+", algorithm="+d.algorithm+", response="+citarDigest(response);
+    if(!d.qop.empty())auth+=", qop=auth, nc=00000001, cnonce="+citarDigest(cnonce);
+    else if(sess)auth+=", cnonce="+citarDigest(cnonce);
+    if(!d.opaque.empty())auth+=", opaque="+citarDigest(d.opaque);
+    return auth;
+}
+String escaped(const String &s) {
+    String out; out.reserve(s.length()+32);
+    for (unsigned i=0;i<s.length();++i) {
+        switch (s[i]) {
+            case '&': out+="&amp;"; break; case '<': out+="&lt;"; break;
+            case '>': out+="&gt;"; break; case '"': out+="&quot;"; break;
+            case '\'': out+="&apos;"; break; default: out+=s[i];
+        }
+    }
+    return out;
+}
+
+String b64(const uint8_t *data,size_t length) {
+    unsigned char buffer[128]; size_t written=0;
+    if (mbedtls_base64_encode(buffer,sizeof(buffer)-1,&written,data,length)!=0) return String();
+    buffer[written]=0; return String((char *)buffer);
+}
+} // namespace camera_detail
+using namespace camera_detail;
+
+String CameraClient::endpoint(const char *path) const {
+    return String("http://")+CAMERA_HOST+":"+CAMERA_HTTP_PORT+path;
+}
+bool CameraClient::trusted(const String &url) const {
+    if (!url.startsWith("http://") || url.indexOf('#')>=0 || url.indexOf('\r')>=0 || url.indexOf('\n')>=0) return false;
+    int slash=url.indexOf('/',7);
+    String authority=url.substring(7,slash<0?url.length():slash);
+    return authority==String(CAMERA_HOST)+":"+CAMERA_HTTP_PORT ||
+           (CAMERA_HTTP_PORT==80 && authority==CAMERA_HOST);
+}
+bool CameraClient::begin() {
+    if (!xml_) xml_=(uint8_t *)heap_caps_malloc(XML_CAP,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if (!xml_) { error_="sem_memoria_xml"; return false; }
+    return true;
+}
+bool CameraClient::request(const String &url,const String *body,const String &action,
+                           uint8_t *target,size_t capacity,size_t &length) {
+    length=0;
+    if (!trusted(url)) { error_="url_camera_recusada"; return false; }
+    Sink sink{target,capacity,0,false,millis(),""};
+    esp_http_client_config_t config={};
+    config.url=url.c_str();
+    config.username=body?CAMERA_USER:nullptr;
+    config.password=body?CAMERA_PASSWORD:nullptr;
+    // NONE com usuario/senha permite descobrir o desafio HTTP Digest do servidor.
+    config.auth_type=HTTP_AUTH_TYPE_NONE;
+    config.timeout_ms=HTTP_TIMEOUT_MS; config.disable_auto_redirect=true; config.max_authorization_retries=body?2:-1;
+    config.buffer_size=2048; config.buffer_size_tx=4096;
+    config.event_handler=receive; config.user_data=&sink;
+    config.method=body?HTTP_METHOD_POST:HTTP_METHOD_GET;
+    auto client=esp_http_client_init(&config);
+    if (!client) { error_="sem_memoria_http"; return false; }
+    if (body) {
+        String type=String("application/soap+xml; charset=utf-8; action=\"")+action+"\"";
+        esp_http_client_set_header(client,"Content-Type",type.c_str());
+        esp_http_client_set_post_field(client,body->c_str(),body->length());
+    } else {
+        esp_http_client_set_header(client,"Accept","image/jpeg");
+        esp_http_client_set_header(client,"Cache-Control","no-cache");
+    }
+    esp_err_t result=esp_http_client_perform(client);
+    int status=esp_http_client_get_status_code(client);
+    if(!body && status==401 && respostaHttpAtual(result,status,sink.headers)) {
+        DesafioDigest desafio;
+        bool desafioOk=lerDesafioDigest(sink.challenge.c_str(),desafio);
+#if defined(CONFIG_ESP_HTTP_CLIENT_ENABLE_DIGEST_AUTH) && CONFIG_ESP_HTTP_CLIENT_ENABLE_DIGEST_AUTH
+        const char *digestSdk="habilitado";
+#else
+        const char *digestSdk="desabilitado";
+#endif
+        CONSOLE.printf("[HTTP JPEG] inicial=%d desafio_digest=%s digest_sdk=%s\n",status,desafioOk?"aceito":"ausente_ou_nao_suportado",digestSdk);
+        if(!desafioOk) {
+            esp_http_client_cleanup(client);error_="autenticacao_desafio_HTTP_nao_suportado";return false;
+        }
+        int slash=url.indexOf('/',7);
+        String uri=slash<0?String("/"):url.substring(slash); // Inclui query exatamente como na requisicao.
+        char cnonce[33];uint8_t random[16];esp_fill_random(random,sizeof(random));
+        for(unsigned i=0;i<16;++i)snprintf(cnonce+2*i,3,"%02x",random[i]);
+        std::string authorization=autorizacaoDigest(desafio,SNAPSHOT_USER,SNAPSHOT_PASSWORD,uri.c_str(),cnonce);
+        if(authorization.empty()) {
+            esp_http_client_cleanup(client);error_="autenticacao_digest_nao_calculado";return false;
+        }
+        esp_http_client_close(client);
+        // Um timeout antes de HEADERS_SENT pode deixar o 401 anterior no SDK.
+        sink.len=0;sink.overflow=false;sink.challenge="";sink.headers=false;
+        esp_http_client_set_header(client,"Authorization",authorization.c_str());
+        result=esp_http_client_perform(client);
+        status=esp_http_client_get_status_code(client);
+        CONSOLE.printf("[HTTP JPEG] autenticado=%d transporte=%d resposta_nova=%s\n",sink.headers?status:0,(int)result,sink.headers?"sim":"nao");
+    }
+    bool complete=esp_http_client_is_complete_data_received(client);
+    esp_http_client_cleanup(client);
+    if(!respostaHttpAtual(result,status,sink.headers)) {
+        CONSOLE.printf("[CAMERA] Falha de transporte/resposta: codigo=%d status_sdk=%d cabecalhos_novos=%s; nova tentativa apos 5 s.\n",(int)result,status,sink.headers?"sim":"nao");
+        error_="falha_http_camera";return false;
+    }
+    // Algumas cameras respondem Fault ONVIF de credenciais com HTTP 400.
+    if(body && status==400 && complete && !sink.overflow && sink.len &&
+       std::string((const char *)sink.data,sink.len).find("NotAuthorized")!=std::string::npos) {
+        epoch_=0;error_="autenticacao_camera";return false;
+    }
+    if (status==401 || status==403) { epoch_=0; error_="autenticacao_camera"; return false; }
+    if (sink.overflow) { error_="resposta_excede_limite"; return false; }
+    if (result!=ESP_OK || status!=200 || !complete || !sink.len) { error_="falha_http_camera"; return false; }
+    length=sink.len; return true;
+}
+String CameraClient::securityHeader() {
+    uint8_t nonce[20],digest[20]; esp_fill_random(nonce,sizeof(nonce));
+    time_t now=(time_t)(epoch_+(esp_timer_get_time()-clockMicros_)/1000000);
+    struct tm utc; gmtime_r(&now,&utc);
+    char created[32]; strftime(created,sizeof(created),"%Y-%m-%dT%H:%M:%SZ",&utc);
+    mbedtls_sha1_context sha; mbedtls_sha1_init(&sha); vaga_sha1_starts(&sha);
+    vaga_sha1_update(&sha,nonce,sizeof(nonce));
+    vaga_sha1_update(&sha,(const uint8_t *)created,strlen(created));
+    vaga_sha1_update(&sha,(const uint8_t *)CAMERA_PASSWORD,strlen(CAMERA_PASSWORD));
+    vaga_sha1_finish(&sha,digest); mbedtls_sha1_free(&sha);
+    const String base="http://docs.oasis-open.org/wss/2004/01/";
+    return String("<wsse:Security s:mustUnderstand=\"1\"><wsse:UsernameToken><wsse:Username>")+
+        escaped(CAMERA_USER)+"</wsse:Username><wsse:Password Type=\""+base+
+        "oasis-200401-wss-username-token-profile-1.0#PasswordDigest\">"+b64(digest,20)+
+        "</wsse:Password><wsse:Nonce EncodingType=\""+base+
+        "oasis-200401-wss-soap-message-security-1.0#Base64Binary\">"+b64(nonce,20)+
+        "</wsse:Nonce><wsu:Created>"+created+"</wsu:Created></wsse:UsernameToken></wsse:Security>";
+}
+bool CameraClient::soap(const char *path,const char *operation,const String &parameters,bool security) {
+    const char *ns=!strcmp(operation,"GetSnapshotUri")?MEDIA_NS:DEVICE_NS;
+    String body=String("<s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\" xmlns:m=\"")+ns+
+        "\" xmlns:wsse=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd\""
+        " xmlns:wsu=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd\">"
+        "<s:Header>"+(security?securityHeader():String())+"</s:Header><s:Body><m:"+operation+">"+
+        parameters+"</m:"+operation+"></s:Body></s:Envelope>";
+    return request(endpoint(path),&body,String(ns)+"/"+operation,xml_,XML_CAP,xmlLength_);
+}
+bool CameraClient::syncClock() {
+    clockReused_=epoch_>0 && esp_timer_get_time()-clockMicros_<ONVIF_CLOCK_REFRESH_US;
+    portENTER_CRITICAL(&mutexMetricas);
+    if(clockReused_) ++metricas.clockHits; else ++metricas.clockRequests;
+    portEXIT_CRITICAL(&mutexMetricas);
+    if(clockReused_) return true;
+    if (!soap(CAMERA_DEVICE_PATH,"GetSystemDateAndTime","",false)) return false;
+    XmlFields fields;
+    if (!parse(xml_,xmlLength_,fields) || fields.year<2020 || fields.year>2099 || fields.month<1 ||
+        fields.month>12 || fields.day<1 || fields.day>31 || fields.hour<0 || fields.hour>23 ||
+        fields.minute<0 || fields.minute>59 || fields.second<0 || fields.second>59) {
+        error_="relogio_camera_invalido"; return false;
+    }
+    struct tm utc={}; utc.tm_year=fields.year-1900; utc.tm_mon=fields.month-1;
+    utc.tm_mday=fields.day; utc.tm_hour=fields.hour; utc.tm_min=fields.minute; utc.tm_sec=fields.second;
+    // setup() fixa TZ=UTC0. O relogio civil da placa nao precisa de internet.
+    epoch_=mktime(&utc); clockMicros_=esp_timer_get_time(); return true;
+}
+bool CameraClient::snapshotUri(String &uri) {
+    uriReused_=cachedUri_.length()>0;
+    portENTER_CRITICAL(&mutexMetricas);
+    if(uriReused_) ++metricas.uriHits; else ++metricas.uriRequests;
+    portEXIT_CRITICAL(&mutexMetricas);
+    if(uriReused_) {uri=cachedUri_;return true;}
+    String parameters=String("<m:ProfileToken>")+escaped(CAMERA_PROFILE)+"</m:ProfileToken>";
+    if(!soap(CAMERA_MEDIA_PATH,"GetSnapshotUri",parameters,true)) return false;
+    XmlFields fields;
+    if(!parse(xml_,xmlLength_,fields) || fields.uri.empty()) {error_="snapshot_uri_invalida";return false;}
+    uri=fields.uri.c_str();
+    if(!trusted(uri)) {error_="snapshot_uri_nao_confiavel";return false;}
+    if(onvif_xml::reusableUri(fields)) cachedUri_=uri;
+    DiagnosticoUri diagnostico=onvif_xml::diagnoseUri(fields);
+    diagnostico.observedUs=esp_timer_get_time();
+    portENTER_CRITICAL(&mutexMetricas);
+    const bool mudou=!metricas.uriValidity.observed ||
+        strcmp(metricas.uriValidity.connect,diagnostico.connect) ||
+        strcmp(metricas.uriValidity.reboot,diagnostico.reboot) ||
+        strcmp(metricas.uriValidity.timeout,diagnostico.timeout) ||
+        strcmp(metricas.uriValidity.reason,diagnostico.reason);
+    metricas.uriValidity=diagnostico;
+    portEXIT_CRITICAL(&mutexMetricas);
+    if(mudou) CONSOLE.printf("[ONVIF] InvalidAfterConnect=%s | InvalidAfterReboot=%s | Timeout=%s | motivo=%s | truncado=%s\n",
+        diagnostico.connect,diagnostico.reboot,diagnostico.timeout,diagnostico.reason,diagnostico.truncated?"sim":"nao");
+    return true;
+}
+bool CameraClient::download(const String &uri,uint8_t *jpeg,size_t capacity,size_t &length) {
+    const bool ok=request(uri,nullptr,"",jpeg,capacity,length);
+    if(ok) recovering_=false;
+    return ok;
+}
+void CameraClient::invalidateCache() {
+    cachedUri_="";epoch_=0;clockReused_=false;uriReused_=false;
+}
+void CameraClient::handleFailure(bool uriOperation) {
+    // Um erro HTTP generico renova os dados no proximo ciclo (backoff existente).
+    // Credenciais rejeitadas so ganham UMA recuperacao se dados reutilizados
+    // puderem explica-la. A segunda rejeicao mantem o bloqueio de autenticacao.
+    const bool authError=!strcmp(error_,"autenticacao_camera");
+    const bool reused=uriOperation?clockReused_:uriReused_;
+    const bool retry=authError && reused && !recovering_;
+    if(!strcmp(error_,"falha_http_camera") || authError) {
+        invalidateCache();
+        if(retry) {
+            recovering_=true;
+            error_="cache_camera_invalidado";
+            portENTER_CRITICAL(&mutexMetricas);++metricas.cacheRecoveries;portEXIT_CRITICAL(&mutexMetricas);
+            CONSOLE.println("[ONVIF] Cache invalidado; uma recuperacao sera tentada apos 5 s.");
+        }
+    }
+}
+
+
+namespace onvif_xml {
+inline std::string local(const std::string &s) {
+    size_t colon=s.find(':'); return colon==std::string::npos?s:s.substr(colon+1);
+}
+
+inline bool decode(const std::string &s,std::string &out) {
+    for(size_t i=0;i<s.size();++i) {
+        if(s[i]!='&') { if(!s[i]) return false; out+=s[i]; }
+        else {
+            size_t end=s.find(';',i+1); if(end==std::string::npos || end-i>12) return false;
+            std::string e=s.substr(i+1,end-i-1); unsigned long c=0;
+            if(e=="amp") c='&'; else if(e=="lt") c='<'; else if(e=="gt") c='>';
+            else if(e=="quot") c='"'; else if(e=="apos") c='\'';
+            else if(e.size()>1 && e[0]=='#') {
+                bool hex=e.size()>2 && e[1]=='x'; const char *start=e.c_str()+(hex?2:1);
+                for(const char *p=start;*p;++p) if(hex?!std::isxdigit((unsigned char)*p):!std::isdigit((unsigned char)*p)) return false;
+                char *tail=nullptr; c=strtoul(start,&tail,hex?16:10);
+                if(tail==start || *tail) return false;
+            } else return false;
+            if(!c || c>0x10ffff || (c>=0xd800 && c<=0xdfff) || (c<32 && c!=9 && c!=10 && c!=13)) return false;
+            if(c<128) out+=(char)c;
+            else if(c<2048) {out+=(char)(0xc0|(c>>6));out+=(char)(0x80|(c&63));}
+            else if(c<65536) {out+=(char)(0xe0|(c>>12));out+=(char)(0x80|((c>>6)&63));out+=(char)(0x80|(c&63));}
+            else {out+=(char)(0xf0|(c>>18));out+=(char)(0x80|((c>>12)&63));out+=(char)(0x80|((c>>6)&63));out+=(char)(0x80|(c&63));}
+            i=end;
+        }
+        if(out.size()>2048) return false;
+    }
+    return true;
+}
+
+inline bool reusableUri(const Fields &f) {
+    // Validade indefinida declarada pelo dispositivo (ONVIF Media 5.16).
+    // Campos ausentes, uso unico ou duracao finita: consulta a cada ciclo.
+    return (f.invalidAfterConnect=="false" || f.invalidAfterConnect=="0") &&
+           (f.invalidAfterReboot=="false" || f.invalidAfterReboot=="0") && f.timeout=="PT0S";
+}
+inline DiagnosticoUri diagnoseUri(const Fields &f) {
+    DiagnosticoUri d;
+    d.observed=true;d.reusable=reusableUri(f);
+    auto copy=[&](char *out,const std::string &value,bool present) {
+        const std::string text=!present?"(ausente)":value.empty()?"(vazio)":value;
+        const size_t n=text.size()<63?text.size():63;
+        for(size_t i=0;i<n;++i) out[i]=(unsigned char)text[i]<32 || (unsigned char)text[i]==127?'?':text[i];
+        out[n]=0;
+        if(text.size()>63) d.truncated=true;
+    };
+    copy(d.connect,f.invalidAfterConnect,f.hasConnect);
+    copy(d.reboot,f.invalidAfterReboot,f.hasReboot);
+    copy(d.timeout,f.timeout,f.hasTimeout);
+    if(!f.hasConnect) d.reason="invalid_after_connect_ausente";
+    else if(f.invalidAfterConnect.empty()) d.reason="invalid_after_connect_vazio";
+    else if(f.invalidAfterConnect=="true" || f.invalidAfterConnect=="1") d.reason="url_valida_ate_conexao";
+    else if(f.invalidAfterConnect!="false" && f.invalidAfterConnect!="0") d.reason="invalid_after_connect_nao_reconhecido";
+    else if(!f.hasReboot) d.reason="invalid_after_reboot_ausente";
+    else if(f.invalidAfterReboot.empty()) d.reason="invalid_after_reboot_vazio";
+    else if(f.invalidAfterReboot=="true" || f.invalidAfterReboot=="1") d.reason="url_invalida_apos_reboot";
+    else if(f.invalidAfterReboot!="false" && f.invalidAfterReboot!="0") d.reason="invalid_after_reboot_nao_reconhecido";
+    else if(!f.hasTimeout) d.reason="timeout_ausente";
+    else if(f.timeout.empty()) d.reason="timeout_vazio";
+    else if(f.timeout!="PT0S") d.reason="timeout_diferente_de_PT0S";
+    else d.reason="validade_indefinida_declarada";
+    return d;
+}
+inline bool parse(const unsigned char *data,size_t size,Fields &f) {
+    if(!data || !size || size>16384 || memchr(data,0,size)) return false;
+    std::string xml((const char *)data,size), stack[32], field, text;
+    unsigned depth=0, utc=0, capture=0; bool root=false,body=false,fault=false;
+    size_t p=0;
+    if(size>=3 && data[0]==0xef && data[1]==0xbb && data[2]==0xbf) p=3;
+    auto finish=[&]() -> bool {
+        if(field=="Uri" || field=="InvalidAfterConnect" || field=="InvalidAfterReboot" || field=="Timeout") {
+            std::string &dest=field=="Uri"?f.uri:field=="InvalidAfterConnect"?f.invalidAfterConnect:
+                              field=="InvalidAfterReboot"?f.invalidAfterReboot:f.timeout;
+            bool &present=field=="Uri"?f.hasUri:field=="InvalidAfterConnect"?f.hasConnect:
+                          field=="InvalidAfterReboot"?f.hasReboot:f.hasTimeout;
+            if(present) return false;
+            present=true;
+            size_t first=text.find_first_not_of(" \t\r\n"),last=text.find_last_not_of(" \t\r\n");
+            dest=first==std::string::npos?"":text.substr(first,last-first+1);
+        }
+        else {
+            char *end=nullptr; long v=strtol(text.c_str(),&end,10);
+            if(end==text.c_str()) return false;
+            while(*end && std::isspace((unsigned char)*end)) ++end;
+            if(*end || v<0 || v>9999) return false;
+            if(field=="Year") f.year=v; else if(field=="Month") f.month=v;
+            else if(field=="Day") f.day=v; else if(field=="Hour") f.hour=v;
+            else if(field=="Minute") f.minute=v; else if(field=="Second") f.second=v;
+        }
+        capture=0; field.clear(); text.clear(); return true;
+    };
+    while(p<xml.size()) {
+        if(xml[p]!='<') {
+            size_t end=xml.find('<',p); if(end==std::string::npos) end=xml.size();
+            if(capture && !decode(xml.substr(p,end-p),text)) return false;
+            if(!depth) for(size_t i=p;i<end;++i) if(!std::isspace((unsigned char)xml[i])) return false;
+            p=end; continue;
+        }
+        if(xml.compare(p,4,"<!--")==0) {
+            size_t end=xml.find("-->",p+4);if(end==std::string::npos)return false;p=end+3;continue;
+        }
+        if(xml.compare(p,9,"<![CDATA[")==0) {
+            size_t end=xml.find("]]>",p+9);if(end==std::string::npos || !depth)return false;
+            if(capture) {text+=xml.substr(p+9,end-p-9);if(text.size()>2048)return false;}
+            p=end+3;continue;
+        }
+        if(xml.compare(p,2,"<?")==0) {
+            size_t end=xml.find("?>",p+2);if(end==std::string::npos)return false;p=end+2;continue;
+        }
+        if(xml.compare(p,2,"<!")==0) return false;
+        ++p; bool close=p<xml.size() && xml[p]=='/'; if(close) ++p;
+        size_t begin=p;
+        while(p<xml.size() && (std::isalnum((unsigned char)xml[p]) || xml[p]==':' || xml[p]=='_' || xml[p]=='-' || xml[p]=='.')) ++p;
+        if(p==begin || p-begin>128) return false;
+        std::string name=xml.substr(begin,p-begin), tag=local(name);
+        char quote=0; size_t end=p;
+        for(;end<xml.size();++end) {
+            char c=xml[end];
+            if(quote) {if(c==quote)quote=0;}
+            else if(c=='\'' || c=='"') quote=c;
+            else if(c=='>') break;
+            else if(c=='<') return false;
+        }
+        if(end==xml.size() || quote) return false;
+        bool empty=end>p && xml[end-1]=='/';
+        if(close) {
+            for(size_t i=p;i<end;++i) if(!std::isspace((unsigned char)xml[i])) return false;
+            if(!depth || stack[depth-1]!=name) return false;
+            if(capture==depth && !finish()) return false;
+            if(utc==depth) utc=0;
+            --depth;
+        } else {
+            if(capture || depth==32) return false;
+            if(!depth) {if(root || tag!="Envelope")return false;root=true;}
+            if(tag=="Body" && depth==1) body=true;
+            if(tag=="Fault") fault=true;
+            if(!empty) {
+                stack[depth++]=name;
+                if(tag=="UTCDateTime") utc=depth;
+                if(tag=="Uri" || tag=="InvalidAfterConnect" || tag=="InvalidAfterReboot" || tag=="Timeout" || (utc && (tag=="Year" || tag=="Month" || tag=="Day" || tag=="Hour" || tag=="Minute" || tag=="Second"))) {
+                    field=tag;text.clear();capture=depth;
+                }
+            } else if(tag=="Uri" || tag=="InvalidAfterConnect" || tag=="InvalidAfterReboot" || tag=="Timeout") {
+                field=tag;text.clear();if(!finish()) return false;
+            }
+        }
+        p=end+1;
+    }
+    return root && body && !depth && !fault;
+}
+}
+
+
+
+// Telegram: publicacao no loop, transporte lento somente na tarefa dedicada.
+bool telegramConfigurado() {
+    return strlen(TELEGRAM_BOT_TOKEN)>10 && strlen(TELEGRAM_CHAT_ID)>1 &&
+        !String(TELEGRAM_BOT_TOKEN).startsWith("PREENCHA") &&
+        !String(TELEGRAM_CHAT_ID).startsWith("PREENCHA");
+}
+void iniciarTelegramCNN() {
+    if(!telegramConfigurado()){tgEtapa="configure_secrets";return;}
+    configTime(0,0,"pool.ntp.org","time.google.com"); // Mantem UTC para ONVIF/TLS.
+    filaAvisos=xQueueCreate(1,sizeof(AvisoTelegram));
+    if(!filaAvisos){tgEtapa="sem_memoria_fila";return;}
+    if(xTaskCreate(tarefaTelegramCNN,"telegram_cnn",12288,nullptr,1,nullptr)!=pdPASS){
+        vQueueDelete(filaAvisos);filaAvisos=nullptr;tgEtapa="falha_criar_tarefa";return;
+    }
+    tgPronto=true;tgEtapa="aguardando_estado";
+}
+void atualizarTelegramCNN(uint32_t agora) {
+    if(!tgPronto || tgBloqueado || !modeloOK || !LIBERAR_CLASSIFICACAO)return;
+    static bool temCandidato=false;static Estado candidato=Estado::Inconclusiva;
+    static uint32_t inicio=0,geracao=0,tentativa=0;
+    Situacao s;
+    if(xSemaphoreTake(mutexDados,0)!=pdTRUE)return;
+    s=situacao;xSemaphoreGive(mutexDados);
+    bool visual=s.amostraValida && s.quadro && agora-s.recebidoEm<=OBSOLETO_MS &&
+        agora-s.diferenteEm<=OBSOLETO_MS && WiFi.status()==WL_CONNECTED;
+    Estado estado=visual?s.estado:Estado::Inconclusiva;
+    const char *motivo=visual?s.motivo:"sem_imagem_atual_valida";
+    // A confirmacao interna de 3 quadros nao e, por si, um alerta.
+    if(visual && !strcmp(s.motivo,"confirmando_quadros")){
+        temCandidato=false;return;
+    }
+    if(!temCandidato || estado!=candidato || geracao!=s.geracao){
+        candidato=estado;geracao=s.geracao;inicio=agora;temCandidato=true;
+        ++tgRevisao;
+    }
+    const uint32_t revisao=tgRevisao.load();
+    if(tgEstadoEntregue==(int)estado && tgGeracaoEntregue==s.geracao)return;
+    uint32_t minimo=estado==Estado::Inconclusiva?TG_INCONCLUSIVO_MS:TG_ESTAVEL_MS;
+    if(agora-inicio<minimo || tgConcluido==revisao || tgOcupado || agora-tentativa<2000)return;
+    tentativa=agora;
+    bool livre=false;if(!tgOcupado.compare_exchange_strong(livre,true))return;
+    AvisoTelegram a{};a.criado=agora;a.revisao=revisao;a.estado=estado;a.geracao=s.geracao;
+    if(visual){
+        if(!s.jpegBytes || s.jpegBytes>JPEG_CAP){tgOcupado=false;return;}
+        a.foto=(uint8_t*)heap_caps_malloc(s.jpegBytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        if(!a.foto){tgEtapa="sem_memoria_foto";tgOcupado=false;return;}
+        if(xSemaphoreTake(mutexDados,0)!=pdTRUE){free(a.foto);tgOcupado=false;return;}
+        bool corresponde=s.quadro==situacao.quadro && s.geracao==situacao.geracao &&
+            situacao.amostraValida && s.estado==situacao.estado;
+        if(corresponde){memcpy(a.foto,fotoPainel,s.jpegBytes);a.tamanho=s.jpegBytes;}
+        xSemaphoreGive(mutexDados);
+        if(!corresponde){free(a.foto);tgOcupado=false;return;}
+    }
+    char data[48]="horario nao sincronizado";
+    time_t instante=visual?s.instante:time(nullptr);
+    if(instante>1700000000){instante-=3*3600;struct tm tmLocal;gmtime_r(&instante,&tmLocal);strftime(data,sizeof(data),"%d/%m/%Y %H:%M:%S UTC-3",&tmLocal);}
+    if(visual)snprintf(a.texto,sizeof(a.texto),
+        "Vaga: %s\nMotivo: %s\nDecisao: %s\nQuadro: %lu\nPontuacao CNN ocupada: %.4f\nModelo: %s\nROI x/y/w/h: %.4f/%.4f/%.4f/%.4f\nFoto completa usada nesta analise. Recarga nao avaliada.",
+        nomeEstado(estado),motivo,data,(unsigned long)s.quadro,s.probOcupada,modelo::ID,s.roi.x,s.roi.y,s.roi.w,s.roi.h);
+    else snprintf(a.texto,sizeof(a.texto),"Vaga: inconclusiva\nMotivo: %s\nEtapa da camera: %s\nRegistro: %s\nSem foto atual valida. Recarga nao avaliada.",motivo,etapa.load(),data);
+    if(xQueueSend(filaAvisos,&a,0)!=pdTRUE){free(a.foto);tgOcupado=false;return;}
+    tgEtapa="aviso_na_fila";
+}
+esp_err_t respostaTelegramCNN(esp_http_client_event_t *e) {
+    auto *r=(RespostaTelegram*)e->user_data;
+    if(!r)return ESP_FAIL;
+    if(millis()-r->inicio>TG_HTTP_MS){r->overflow=true;return ESP_FAIL;}
+    // O corpo e acumulado por read(), incluindo bytes ja recebidos com os headers.
+    return ESP_OK;
+}
+bool enviarTelegramCNN(const AvisoTelegram &a,bool &permanente,uint32_t &espera) {
+    permanente=false;espera=5000;
+    String url=String("https://api.telegram.org/bot")+TELEGRAM_BOT_TOKEN+(a.foto?"/sendPhoto":"/sendMessage");
+    String boundary=String("VagaCNN")+String(esp_random(),HEX);
+    String inicio,fim,contentType;
+    char *jsonBody=nullptr;
+    if(a.foto){
+        contentType="multipart/form-data; boundary="+boundary;
+        inicio="--"+boundary+"\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n"+String(TELEGRAM_CHAT_ID)+
+            "\r\n--"+boundary+"\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n"+a.texto+
+            "\r\n--"+boundary+"\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"decisao.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n";
+        fim="\r\n--"+boundary+"--\r\n";
+    }else{
+        contentType="application/json";cJSON *j=cJSON_CreateObject();if(!j)return false;
+        cJSON_AddStringToObject(j,"chat_id",TELEGRAM_CHAT_ID);cJSON_AddStringToObject(j,"text",a.texto);
+        jsonBody=cJSON_PrintUnformatted(j);cJSON_Delete(j);if(!jsonBody)return false;inicio=jsonBody;free(jsonBody);
+    }
+    RespostaTelegram resposta{};resposta.inicio=millis();
+    esp_http_client_config_t cfg{};cfg.url=url.c_str();cfg.method=HTTP_METHOD_POST;
+    cfg.cert_pem=TELEGRAM_CERTIFICATE_ROOT;cfg.timeout_ms=5000;cfg.disable_auto_redirect=true;
+    cfg.user_data=&resposta;cfg.event_handler=respostaTelegramCNN;
+    auto client=esp_http_client_init(&cfg);if(!client)return false;
+    esp_http_client_set_header(client,"Content-Type",contentType.c_str());
+    // Envia partes diretamente; nao aloca outra copia do JPEG em multipart.
+    esp_err_t transport=esp_http_client_open(client,inicio.length()+a.tamanho+fim.length());
+    auto escrever=[&](const uint8_t *p,size_t n){
+        while(n){
+            if(millis()-resposta.inicio>TG_HTTP_MS)return false;
+            size_t bloco=n>2048?2048:n;
+            int escrito=esp_http_client_write(client,(const char*)p,bloco);
+            if(escrito<=0)return false;p+=escrito;n-=escrito;vTaskDelay(1);
+        }return true;
+    };
+    bool ok=transport==ESP_OK && escrever((const uint8_t*)inicio.c_str(),inicio.length()) &&
+        (!a.foto || escrever(a.foto,a.tamanho)) && escrever((const uint8_t*)fim.c_str(),fim.length());
+    int http=0;
+    if(ok){
+        int64_t length=esp_http_client_fetch_headers(client);
+        ok=length>=0;
+        http=esp_http_client_get_status_code(client);
+        char temp[512];
+        while(ok){
+            if(millis()-resposta.inicio>TG_HTTP_MS){ok=false;break;}
+            int n=esp_http_client_read(client,temp,sizeof(temp));
+            if(n<0){ok=false;break;}
+            if(n==0){ok=esp_http_client_is_complete_data_received(client);break;}
+            if((size_t)n>=sizeof(resposta.dados)-resposta.usados){resposta.overflow=true;ok=false;break;}
+            memcpy(resposta.dados+resposta.usados,temp,n);
+            resposta.usados+=n;resposta.dados[resposta.usados]=0;
+        }
+        ok=ok && !resposta.overflow && esp_http_client_is_complete_data_received(client);
+    }
+    esp_http_client_close(client);esp_http_client_cleanup(client);
+    CONSOLE.printf("[TELEGRAM CNN] HTTP=%d transporte=%d completo=%s\n",http,(int)transport,ok?"sim":"nao");
+    if(!ok)return false;
+    cJSON *j=cJSON_Parse(resposta.dados);if(!j)return false;
+    bool sucesso=http==200 && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j,"ok"));
+    permanente=http>=400 && http<500 && http!=408 && http!=429;
+    if(http==429){
+        espera=60000;
+        auto *v=cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(j,"parameters"),"retry_after");
+        if(cJSON_IsNumber(v)&&v->valuedouble>0)espera=(uint32_t)fmin(v->valuedouble,86400.0)*1000+1000;
+    }
+    cJSON_Delete(j);return sucesso;
+}
+void tarefaTelegramCNN(void *) {
+    uint32_t inicioEspera=0,duracaoEspera=0;
+    for(;;){
+        AvisoTelegram a{};
+        if(xQueueReceive(filaAvisos,&a,pdMS_TO_TICKS(250))!=pdTRUE)continue;
+        uint8_t tentativas=0;
+        while(millis()-a.criado<TG_VALIDADE_MS && a.revisao==tgRevisao && !tgBloqueado){
+            if(WiFi.status()!=WL_CONNECTED){tgEtapa="aguardando_wifi";vTaskDelay(pdMS_TO_TICKS(250));continue;}
+            if(time(nullptr)<1700000000){tgEtapa="aguardando_NTP";vTaskDelay(pdMS_TO_TICKS(250));continue;}
+            if(millis()-inicioEspera<duracaoEspera){tgEtapa="aguardando_nova_tentativa";vTaskDelay(pdMS_TO_TICKS(250));continue;}
+            tgEtapa="enviando";bool permanente=false;uint32_t espera=5000;
+            bool ok=enviarTelegramCNN(a,permanente,espera);++tentativas;
+            inicioEspera=millis();duracaoEspera=ok?4000:espera;
+            if(ok){++tgOk;tgGeracaoEntregue=a.geracao;tgEstadoEntregue=(int)a.estado;tgEtapa="entrega_confirmada";break;}
+            ++tgErros;
+            if(permanente){tgBloqueado=true;tgEtapa="confira_token_grupo_permissoes";break;}
+            if(tentativas>=3){tgEtapa="falha_apos_3_tentativas";break;}
+            tgEtapa="aguardando_nova_tentativa";
+        }
+        if(millis()-a.criado>=TG_VALIDADE_MS || a.revisao!=tgRevisao)tgEtapa="aviso_expirado";
+        free(a.foto);tgConcluido=a.revisao;tgOcupado=false;
+    }
+}
