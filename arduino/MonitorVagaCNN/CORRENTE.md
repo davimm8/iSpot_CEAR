@@ -74,8 +74,9 @@ sem corrente só a partir da média da tensão.
 
 A deduplicação agora considera **vaga + consumo**. Assim, iniciar ou interromper
 consumo pode gerar nova mensagem mesmo com a vaga ainda ocupada.
-Continua a espera de 10 s para uma combinação com vaga livre/ocupada e de 30 s
+Espera 10 s para uma combinação com vaga ocupada, 60 s com vaga livre e 120 s
 com vaga inconclusiva. É um filtro de estabilidade, não a tolerância de estacionamento.
+Falhas temporárias e reinícios recebem o tratamento antirrepetição de TELEGRAM.md.
 O valor e idade da leitura elétrica acompanham a foto. A leitura elétrica
 é próxima ao instante de montar o aviso, **não sincronizada com a exposição**.
 

@@ -9,6 +9,8 @@ source = (ROOT / "arduino/MonitorVagaCNN/MonitorVagaCNN.ino").read_text(encoding
 begin = source.index("void atualizarTelegramCNN(uint32_t agora) {")
 end = source.index("esp_err_t respostaTelegramCNN(", begin)
 routine = source[begin:end]
+ack_start = source.index("void registrarAvisoTelegram(const AvisoTelegram &a) {")
+ack = source[ack_start:source.index("bool telegramConfigurado()",ack_start)]
 stub = r'''
 #include <atomic>
 #include <cstdint>
@@ -32,17 +34,29 @@ struct Situacao {
 struct AvisoTelegram {
  uint8_t *foto=nullptr; size_t tamanho=0;
  uint32_t revisao=0,criado=0; Estado estado=Estado::Inconclusiva;
- uint32_t geracao=0; int consumo=-1; char texto[950]={};
+ uint32_t geracao=0,contexto=0; int consumo=-1; char texto[950]={};
 } enviado;
 bool tgPronto=true,modeloOK=true,LIBERAR_CLASSIFICACAO=true;
 std::atomic<bool> tgBloqueado=false,tgOcupado=false;
 std::atomic<uint32_t> tgRevisao=0,tgConcluido=0,tgGeracaoEntregue=0;
 std::atomic<int> tgEstadoEntregue=-1;
 std::atomic<int> tgConsumoEntregue=-2;
+std::atomic<uint32_t> tgContextoEntregue=0;
+struct MemoriaTelegram {uint32_t versao=1,contexto=0;int32_t estado=-1,consumo=-2;int64_t instante=0;};
+MemoriaTelegram tgMemoriaBoot,salvo;
+bool tgMemoriaPendente=false;
+uint32_t contextoTelegram(const Roi&){return 123;}
+struct Preferences {
+ bool begin(const char*,bool){return true;}
+ size_t putBytes(const char*,const void *p,size_t n){memcpy(&salvo,p,n);return n;}
+ void end(){}
+};
+struct {void println(const char*){}} CONSOLE;
+void registrarAvisoTelegram(const AvisoTelegram&);
 int atividadeCorrente=-1;
 void anexarCorrenteTelegram(AvisoTelegram&,uint32_t){}
 std::atomic<const char*> tgEtapa="teste",etapa="captura";
-constexpr unsigned OBSOLETO_MS=30000,TG_ESTAVEL_MS=10000,TG_INCONCLUSIVO_MS=30000,JPEG_CAP=262144;
+constexpr unsigned OBSOLETO_MS=30000,TG_ESTAVEL_MS=10000,TG_INCONCLUSIVO_MS=120000,TG_LIVRE_MS=60000,TG_MEMORIA_SEG=21600,JPEG_CAP=262144;
 constexpr int pdTRUE=1,WL_CONNECTED=3,MALLOC_CAP_SPIRAM=1,MALLOC_CAP_8BIT=2;
 int mutexDados=0,filaAvisos=0,quantidade=0,tomadas=0;
 bool corrida=false,semMemoria=false;
@@ -59,8 +73,7 @@ void *heap_caps_malloc(size_t n,int){return semMemoria?nullptr:malloc(n);}
 int xQueueSend(int,const AvisoTelegram *a,int){enviado=*a;++quantidade;return pdTRUE;}
 const char *nomeEstado(Estado e){return e==Estado::Livre?"livre":e==Estado::Ocupada?"ocupada":"inconclusiva";}
 void entregar(){
- tgEstadoEntregue=(int)enviado.estado;tgGeracaoEntregue=enviado.geracao;
- tgConsumoEntregue=enviado.consumo;
+ registrarAvisoTelegram(enviado);
  tgConcluido=enviado.revisao;free(enviado.foto);enviado.foto=nullptr;tgOcupado=false;
 }
 '''
@@ -78,29 +91,42 @@ int main(){
  situacao.motivo="confirmando_quadros";passo(31000);passo(45000);
  assert(quantidade==1);
  situacao.motivo="classificacao";situacao.estado=Estado::Livre;
- passo(46000);passo(56000);assert(quantidade==2);entregar();
- passo(90000,false);passo(119999,false);assert(quantidade==2);
- passo(120000,false);assert(quantidade==3 && enviado.foto==nullptr);
+ passo(46000);passo(105999);assert(quantidade==1);
+ passo(106000);assert(quantidade==2);entregar();
+ passo(140000,false);passo(259999,false);assert(quantidade==2);
+ passo(260000,false);assert(quantidade==3 && enviado.foto==nullptr);
  assert(strstr(enviado.texto,"Sem foto atual valida"));entregar();
+ // Recuperar a mesma ocupacao apos falha NAO gera outra foto.
+ passo(261000);passo(321000);assert(quantidade==3);
  // Foto que mudou entre leitura do estado e copia nao pode ser publicada.
- situacao.estado=Estado::Ocupada;passo(130000);
- corrida=true;tomadas=0;passo(140000);
+ situacao.estado=Estado::Ocupada;passo(330000);
+ corrida=true;tomadas=0;passo(340000);
  assert(quantidade==3 && !tgOcupado);
- corrida=false;passo(142000);assert(quantidade==4);entregar();
+ corrida=false;passo(342000);assert(quantidade==4);entregar();
  // Falta de memoria nao bloqueia futuras publicacoes.
- situacao.estado=Estado::Livre;passo(150000);
- semMemoria=true;passo(160000);assert(quantidade==4 && !tgOcupado);
- semMemoria=false;passo(162000);assert(quantidade==5);entregar();
+ situacao.estado=Estado::Livre;passo(350000);
+ semMemoria=true;passo(410000);assert(quantidade==4 && !tgOcupado);
+ semMemoria=false;passo(412000);assert(quantidade==5);entregar();
  // A vaga nao mudou, mas inicio de consumo deve gerar outro aviso.
- atividadeCorrente=1;passo(170000);passo(180000);
+ atividadeCorrente=1;passo(420000);passo(480000);
  assert(quantidade==6 && enviado.consumo==1 && enviado.estado==Estado::Livre);
- entregar();passo(190000);assert(quantidade==6);
- puts("OK: estabilidade, deduplicacao, foto vinculada, transicao, imagem antiga, corrida, memoria e consumo.");
+ entregar();passo(490000);assert(quantidade==6);
+ // Perder calibracao temporariamente nao reanuncia a mesma vaga.
+ atividadeCorrente=-1;passo(500000);passo(560000);assert(quantidade==6);
+ atividadeCorrente=1;passo(570000);passo(630000);assert(quantidade==6);
+ // Memoria persistida restaurada: nao repete estado apos reboot.
+ tgMemoriaBoot=salvo;tgMemoriaPendente=true;
+ tgEstadoEntregue=-1;tgContextoEntregue=0;tgConsumoEntregue=-2;
+ passo(640000);assert(tgEstadoEntregue==(int)Estado::Livre);
+ passo(700000);assert(quantidade==6);
+ // Troca real de consumo continua sendo notificada.
+ atividadeCorrente=0;passo(710000);passo(770000);assert(quantidade==7);entregar();
+ puts("OK: estabilidade, falha e recuperacao, foto vinculada, memoria persistente, calibracao e consumo.");
 }
 '''
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
     cpp = Path(directory) / "telegram.cpp"
     exe = Path(directory) / "telegram.exe"
-    cpp.write_text(stub + routine + tests, encoding="utf-8")
+    cpp.write_text(stub + ack + routine + tests, encoding="utf-8")
     subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", str(cpp), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

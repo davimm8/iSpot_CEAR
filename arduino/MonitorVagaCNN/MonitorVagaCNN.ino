@@ -11,6 +11,7 @@
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
 #include <esp_random.h>
+#include <esp_system.h>
 #include <mbedtls/version.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/sha1.h>
@@ -33,7 +34,8 @@
 #ifndef TELEGRAM_CHAT_ID
 #define TELEGRAM_CHAT_ID ""
 #endif
-constexpr uint32_t TG_ESTAVEL_MS=10000, TG_INCONCLUSIVO_MS=30000;
+constexpr uint32_t TG_ESTAVEL_MS=10000, TG_INCONCLUSIVO_MS=120000;
+constexpr uint32_t TG_LIVRE_MS=60000, TG_MEMORIA_SEG=6*60*60;
 constexpr uint32_t TG_VALIDADE_MS=60000, TG_HTTP_MS=20000;
 // HSTS023R 200 A: saida 2,5 V +/- 625 mV, uma passagem, sem divisor.
 // ESP32-S3: GPIO4 e ADC1. GPIO32 do sketch WROOM original NAO e equivalente.
@@ -224,12 +226,21 @@ struct AvisoTelegram {
     Estado estado=Estado::Inconclusiva;
     uint32_t geracao=0;
     int consumo=-1;
+    uint32_t contexto=0;
     char texto[950]={};
 };
 QueueHandle_t filaAvisos=nullptr;
 std::atomic<bool> tgOcupado{false},tgBloqueado{false};
 std::atomic<uint32_t> tgRevisao{0},tgConcluido{0},tgOk{0},tgErros{0};
 std::atomic<int> tgEstadoEntregue{-1},tgConsumoEntregue{-2};
+std::atomic<uint32_t> tgContextoEntregue{0};
+struct MemoriaTelegram {
+    uint32_t versao=1,contexto=0;
+    int32_t estado=-1,consumo=-2;
+    int64_t instante=0;
+};
+MemoriaTelegram tgMemoriaBoot;
+bool tgMemoriaPendente=false;
 std::atomic<uint32_t> tgGeracaoEntregue{0};
 std::atomic<const char *> tgEtapa{"desabilitado"};
 bool tgPronto=false;
@@ -250,10 +261,12 @@ void configurarCorrente();
 void anexarCorrenteTelegram(AvisoTelegram &a,uint32_t agora);
 
 void iniciarTelegramCNN();
+uint32_t contextoTelegram(const Roi &r);
+void registrarAvisoTelegram(const AvisoTelegram &a);
 void atualizarTelegramCNN(uint32_t agora);
 void tarefaTelegramCNN(void *);
 esp_err_t respostaTelegramCNN(esp_http_client_event_t *e);
-bool enviarTelegramCNN(const AvisoTelegram &aviso,bool &permanente,uint32_t &espera);
+bool enviarTelegramCNN(const AvisoTelegram &aviso,bool &permanente,uint32_t &espera,bool &incerto);
 bool telegramConfigurado();
 namespace onvif_xml {
 inline std::string local(const std::string &s);
@@ -306,6 +319,7 @@ extern const char HTML[] PROGMEM;
 void setup() {
     CONSOLE.begin(115200);
     CONSOLE.println("\n[VAGA CNN] iniciando; console USB-UART");
+    CONSOLE.printf("[BOOT] motivo_reset=%d\n",(int)esp_reset_reason());
     if(String(WIFI_SSID).startsWith("PREENCHA") || String(CAMERA_PASSWORD).startsWith("PREENCHA") ||
        String(PANEL_PASSWORD).startsWith("PREENCHA") || strlen(PANEL_PASSWORD)<8) {
         falhaFatal=true;etapa="preencha_secrets_h";return;
@@ -1350,6 +1364,32 @@ inline bool parse(const unsigned char *data,size_t size,Fields &f) {
 
 
 // Telegram: publicacao no loop, transporte lento somente na tarefa dedicada.
+uint32_t contextoTelegram(const Roi &r) {
+    uint32_t h=2166136261u;
+    auto juntar=[&](const void *p,size_t n){auto b=(const uint8_t*)p;while(n--){h^=*b++;h*=16777619u;}};
+    juntar(&r.x,sizeof(float));juntar(&r.y,sizeof(float));
+    juntar(&r.w,sizeof(float));juntar(&r.h,sizeof(float));
+    const char *partes[]={CAMERA_HOST,CAMERA_PROFILE,modelo::ID,TELEGRAM_CHAT_ID,TELEGRAM_BOT_TOKEN};
+    for(auto p:partes){juntar(p,strlen(p));const char sep=0;juntar(&sep,1);}
+    return h;
+}
+void registrarAvisoTelegram(const AvisoTelegram &a) {
+    // Falha visual nao apaga o ultimo estado conhecido de ocupacao.
+    if(a.estado==Estado::Inconclusiva)return;
+    bool mesmoContexto=tgContextoEntregue==a.contexto;
+    tgEstadoEntregue=(int)a.estado;
+    if(a.consumo>=0 || !mesmoContexto)tgConsumoEntregue=a.consumo;
+    tgGeracaoEntregue=a.geracao;tgContextoEntregue=a.contexto;
+    MemoriaTelegram m;
+    m.contexto=a.contexto;m.estado=(int)a.estado;m.consumo=tgConsumoEntregue;
+    m.instante=time(nullptr);
+    Preferences memoria;
+    bool salvo=false;
+    if(memoria.begin("vaga_tg",false)){
+        salvo=memoria.putBytes("ultimo",&m,sizeof(m))==sizeof(m);memoria.end();
+    }
+    if(!salvo)CONSOLE.println("[TELEGRAM CNN] Falha ao persistir deduplicacao; memoria apenas neste boot.");
+}
 bool telegramConfigurado() {
     return strlen(TELEGRAM_BOT_TOKEN)>10 && strlen(TELEGRAM_CHAT_ID)>1 &&
         !String(TELEGRAM_BOT_TOKEN).startsWith("PREENCHA") &&
@@ -1357,6 +1397,16 @@ bool telegramConfigurado() {
 }
 void iniciarTelegramCNN() {
     if(!telegramConfigurado()){tgEtapa="configure_secrets";return;}
+    Preferences memoria;
+    if(memoria.begin("vaga_tg",true)){
+        if(memoria.getBytesLength("ultimo")==sizeof(tgMemoriaBoot)){
+            memoria.getBytes("ultimo",&tgMemoriaBoot,sizeof(tgMemoriaBoot));
+            tgMemoriaPendente=tgMemoriaBoot.versao==1 &&
+                (tgMemoriaBoot.estado==(int)Estado::Livre||tgMemoriaBoot.estado==(int)Estado::Ocupada) &&
+                tgMemoriaBoot.consumo>=-1 && tgMemoriaBoot.consumo<=1;
+        }
+        memoria.end();
+    }
     configTime(0,0,"pool.ntp.org","time.google.com"); // Mantem UTC para ONVIF/TLS.
     filaAvisos=xQueueCreate(1,sizeof(AvisoTelegram));
     if(!filaAvisos){tgEtapa="sem_memoria_fila";return;}
@@ -1373,12 +1423,24 @@ void atualizarTelegramCNN(uint32_t agora) {
     Situacao s;
     if(xSemaphoreTake(mutexDados,0)!=pdTRUE)return;
     s=situacao;xSemaphoreGive(mutexDados);
+    uint32_t contexto=contextoTelegram(s.roi);
+    if(tgMemoriaPendente){
+        time_t agoraUTC=time(nullptr);
+        if(agoraUTC<1700000000)return; // Aguarda relogio para verificar validade.
+        if(tgMemoriaBoot.contexto==contexto && agoraUTC>=tgMemoriaBoot.instante &&
+            agoraUTC-tgMemoriaBoot.instante<TG_MEMORIA_SEG){
+            tgEstadoEntregue=tgMemoriaBoot.estado;tgConsumoEntregue=tgMemoriaBoot.consumo;
+            tgContextoEntregue=contexto;
+        }
+        tgMemoriaPendente=false;
+    }
     bool visual=s.amostraValida && s.quadro && agora-s.recebidoEm<=OBSOLETO_MS &&
         agora-s.diferenteEm<=OBSOLETO_MS && WiFi.status()==WL_CONNECTED;
     Estado estado=visual?s.estado:Estado::Inconclusiva;
     const char *motivo=visual?s.motivo:"sem_imagem_atual_valida";
     // A confirmacao interna de 3 quadros nao e, por si, um alerta.
     if(visual && !strcmp(s.motivo,"confirmando_quadros")){
+        if(temCandidato)++tgRevisao;
         temCandidato=false;return;
     }
     int consumo=atividadeCorrente;
@@ -1388,12 +1450,15 @@ void atualizarTelegramCNN(uint32_t agora) {
         ++tgRevisao;
     }
     const uint32_t revisao=tgRevisao.load();
-    if(tgEstadoEntregue==(int)estado && tgGeracaoEntregue==s.geracao && tgConsumoEntregue==consumo)return;
-    uint32_t minimo=estado==Estado::Inconclusiva?TG_INCONCLUSIVO_MS:TG_ESTAVEL_MS;
+    if(tgEstadoEntregue==(int)estado && tgContextoEntregue==contexto &&
+        (consumo<0 || tgConsumoEntregue==consumo))return;
+    uint32_t minimo=estado==Estado::Inconclusiva?TG_INCONCLUSIVO_MS:
+        estado==Estado::Livre?TG_LIVRE_MS:TG_ESTAVEL_MS;
     if(agora-inicio<minimo || tgConcluido==revisao || tgOcupado || agora-tentativa<2000)return;
     tentativa=agora;
     bool livre=false;if(!tgOcupado.compare_exchange_strong(livre,true))return;
     AvisoTelegram a{};a.criado=agora;a.revisao=revisao;a.estado=estado;a.geracao=s.geracao;a.consumo=consumo;
+    a.contexto=contexto;
     if(visual){
         if(!s.jpegBytes || s.jpegBytes>JPEG_CAP){tgOcupado=false;return;}
         a.foto=(uint8_t*)heap_caps_malloc(s.jpegBytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
@@ -1423,8 +1488,8 @@ esp_err_t respostaTelegramCNN(esp_http_client_event_t *e) {
     // O corpo e acumulado por read(), incluindo bytes ja recebidos com os headers.
     return ESP_OK;
 }
-bool enviarTelegramCNN(const AvisoTelegram &a,bool &permanente,uint32_t &espera) {
-    permanente=false;espera=5000;
+bool enviarTelegramCNN(const AvisoTelegram &a,bool &permanente,uint32_t &espera,bool &incerto) {
+    permanente=false;espera=5000;incerto=false;
     String url=String("https://api.telegram.org/bot")+TELEGRAM_BOT_TOKEN+(a.foto?"/sendPhoto":"/sendMessage");
     String boundary=String("VagaCNN")+String(esp_random(),HEX);
     String inicio,fim,contentType;
@@ -1458,6 +1523,7 @@ bool enviarTelegramCNN(const AvisoTelegram &a,bool &permanente,uint32_t &espera)
     };
     bool ok=transport==ESP_OK && escrever((const uint8_t*)inicio.c_str(),inicio.length()) &&
         (!a.foto || escrever(a.foto,a.tamanho)) && escrever((const uint8_t*)fim.c_str(),fim.length());
+    incerto=ok; // Corpo completo enviado: resposta perdida nao autoriza duplicar.
     int http=0;
     if(ok){
         int64_t length=esp_http_client_fetch_headers(client);
@@ -1479,6 +1545,8 @@ bool enviarTelegramCNN(const AvisoTelegram &a,bool &permanente,uint32_t &espera)
     CONSOLE.printf("[TELEGRAM CNN] HTTP=%d transporte=%d completo=%s\n",http,(int)transport,ok?"sim":"nao");
     if(!ok)return false;
     cJSON *j=cJSON_Parse(resposta.dados);if(!j)return false;
+    if(!cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(j,"ok"))){cJSON_Delete(j);return false;}
+    incerto=false;
     bool sucesso=http==200 && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j,"ok"));
     permanente=http>=400 && http<500 && http!=408 && http!=429;
     if(http==429){
@@ -1498,11 +1566,16 @@ void tarefaTelegramCNN(void *) {
             if(WiFi.status()!=WL_CONNECTED){tgEtapa="aguardando_wifi";vTaskDelay(pdMS_TO_TICKS(250));continue;}
             if(time(nullptr)<1700000000){tgEtapa="aguardando_NTP";vTaskDelay(pdMS_TO_TICKS(250));continue;}
             if(millis()-inicioEspera<duracaoEspera){tgEtapa="aguardando_nova_tentativa";vTaskDelay(pdMS_TO_TICKS(250));continue;}
-            tgEtapa="enviando";bool permanente=false;uint32_t espera=5000;
-            bool ok=enviarTelegramCNN(a,permanente,espera);++tentativas;
+            tgEtapa="enviando";bool permanente=false,incerto=false;uint32_t espera=5000;
+            bool ok=enviarTelegramCNN(a,permanente,espera,incerto);++tentativas;
             inicioEspera=millis();duracaoEspera=ok?4000:espera;
-            if(ok){++tgOk;tgGeracaoEntregue=a.geracao;tgEstadoEntregue=(int)a.estado;tgConsumoEntregue=a.consumo;tgEtapa="entrega_confirmada";break;}
+            if(ok){++tgOk;registrarAvisoTelegram(a);tgEtapa="entrega_confirmada";break;}
             ++tgErros;
+            if(incerto){
+                registrarAvisoTelegram(a);tgEtapa="entrega_incerta_sem_reenvio";
+                CONSOLE.println("[TELEGRAM CNN] Corpo enviado sem confirmacao valida; nao reenviando para evitar duplicata.");
+                break;
+            }
             if(permanente){tgBloqueado=true;tgEtapa="confira_token_grupo_permissoes";break;}
             if(tentativas>=3){tgEtapa="falha_apos_3_tentativas";break;}
             tgEtapa="aguardando_nova_tentativa";
