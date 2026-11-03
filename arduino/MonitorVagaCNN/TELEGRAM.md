@@ -1,8 +1,9 @@
 # CNN com Telegram
 
 O mesmo sketch agora envia automaticamente o primeiro estado estavel e mudancas
-posteriores ao grupo configurado. Preserva o modelo e seus limiares. Nao identifica
-recarga nem publica ocupacao como infracao.
+posteriores ao grupo configurado. Preserva o modelo e seus limiares. A integracao
+do sensor acrescenta consumo eletrico e suas transicoes; veja CORRENTE.md.
+Nao confirma estado da bateria nem publica ocupacao como infracao.
 
 ## Preparacao
 

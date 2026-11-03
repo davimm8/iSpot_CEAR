@@ -32,12 +32,15 @@ struct Situacao {
 struct AvisoTelegram {
  uint8_t *foto=nullptr; size_t tamanho=0;
  uint32_t revisao=0,criado=0; Estado estado=Estado::Inconclusiva;
- uint32_t geracao=0; char texto[700]={};
+ uint32_t geracao=0; int consumo=-1; char texto[950]={};
 } enviado;
 bool tgPronto=true,modeloOK=true,LIBERAR_CLASSIFICACAO=true;
 std::atomic<bool> tgBloqueado=false,tgOcupado=false;
 std::atomic<uint32_t> tgRevisao=0,tgConcluido=0,tgGeracaoEntregue=0;
 std::atomic<int> tgEstadoEntregue=-1;
+std::atomic<int> tgConsumoEntregue=-2;
+int atividadeCorrente=-1;
+void anexarCorrenteTelegram(AvisoTelegram&,uint32_t){}
 std::atomic<const char*> tgEtapa="teste",etapa="captura";
 constexpr unsigned OBSOLETO_MS=30000,TG_ESTAVEL_MS=10000,TG_INCONCLUSIVO_MS=30000,JPEG_CAP=262144;
 constexpr int pdTRUE=1,WL_CONNECTED=3,MALLOC_CAP_SPIRAM=1,MALLOC_CAP_8BIT=2;
@@ -57,6 +60,7 @@ int xQueueSend(int,const AvisoTelegram *a,int){enviado=*a;++quantidade;return pd
 const char *nomeEstado(Estado e){return e==Estado::Livre?"livre":e==Estado::Ocupada?"ocupada":"inconclusiva";}
 void entregar(){
  tgEstadoEntregue=(int)enviado.estado;tgGeracaoEntregue=enviado.geracao;
+ tgConsumoEntregue=enviado.consumo;
  tgConcluido=enviado.revisao;free(enviado.foto);enviado.foto=nullptr;tgOcupado=false;
 }
 '''
@@ -87,7 +91,11 @@ int main(){
  situacao.estado=Estado::Livre;passo(150000);
  semMemoria=true;passo(160000);assert(quantidade==4 && !tgOcupado);
  semMemoria=false;passo(162000);assert(quantidade==5);entregar();
- puts("OK: estabilidade, deduplicacao, foto vinculada, transicao, imagem antiga, corrida e memoria.");
+ // A vaga nao mudou, mas inicio de consumo deve gerar outro aviso.
+ atividadeCorrente=1;passo(170000);passo(180000);
+ assert(quantidade==6 && enviado.consumo==1 && enviado.estado==Estado::Livre);
+ entregar();passo(190000);assert(quantidade==6);
+ puts("OK: estabilidade, deduplicacao, foto vinculada, transicao, imagem antiga, corrida, memoria e consumo.");
 }
 '''
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:

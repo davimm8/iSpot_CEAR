@@ -7,6 +7,9 @@ de treinamento e teste do [guia completo](../../treinamento_vaga/GUIA.md).
 
 ## Escopo
 
+- Medição HSTS023R na mesma ESP32-S3, painel e Telegram:
+  [ligação, calibração e ensaio integrado](CORRENTE.md).
+
 - Coleta automatica controlada pelo painel, com coletor Python no computador:
   [instrucoes](../../treinamento_vaga/COLETA_AUTOMATICA.md). Salva JPEG original e
   PGM do mesmo quadro, sem rotulo, para revisao posterior. Nao armazena dias de fotos na ESP.
@@ -18,7 +21,8 @@ de treinamento e teste do [guia completo](../../treinamento_vaga/GUIA.md).
 - Painel e `/api/status` com resultado, pontuação, resolução, tempos e memória.
 - Erros de câmera e imagens antigas geram `inconclusiva`. Rejeição de credenciais
   suspende as tentativas até reiniciar, evitando insistir em uma chave incorreta.
-- Não identifica LEDs, recarga, placas, tipo elétrico do veículo ou uso indevido.
+- Não identifica LEDs, placas, tipo elétrico do veículo ou uso indevido.
+  A corrente indica consumo no circuito, sem confirmar o estado da bateria.
   Envia estados estáveis e a foto correspondente ao Telegram quando configurado;
   veja [configuração, comportamento e teste na placa](TELEGRAM.md).
   O integrado anterior foi preservado.

@@ -1,0 +1,107 @@
+# Câmera, CNN, corrente e Telegram em uma ESP32-S3
+
+## Marco anterior
+
+Commit **2895916**, tag **marco-cnn-telegram-antes-corrente-20261103**: câmera,
+CNN treinada, coleta e Telegram antes desta integração. Credenciais e imagens
+de campo não foram incluídas. Cópia adicional: MonitorVagaCNN_antes_corrente.txt.
+O arquivo original ESP32_Corrente_WiFi.ino permanece intacto na raiz.
+
+## Ligação e configuração
+
+O arquivo recebido foi feito para ESP32-WROOM, com entrada no GPIO32.
+No **ESP32-S3 N8R2**, a entrada adotada é **GPIO4 (ADC1)**.
+Conecte a saída analógica do sensor a GPIO4 e o GND do sensor ao GND da ESP.
+Preservada a hipótese do código recebido: **HSTS023R de 200 A, saída
+2,5 V ± 625 mV, uma passagem do condutor, sem divisor**. Confirme a variante
+e mantenha a alimentação correta do sensor conforme seu datasheet.
+Não conecte rede de 220 V ao GPIO ou GND da placa; a entrada recebe somente
+o sinal analógico isolado do sensor. A instalação no quadro deve ser feita
+por pessoa qualificada.
+
+GPIO32 não é uma entrada ADC equivalente no S3. ADC1 evita o compartilhamento
+do ADC2 com o Wi-Fi. Referência: [documentação da Espressif sobre ADC no S3](https://docs.espressif.com/projects/esp-idf/en/v4.4/esp32s3/api-reference/peripherals/adc.html).
+A faixa útil do ADC e a margem de saturação do firmware limitam a medição;
+**não se promete medir toda a faixa nominal de 200 A sem condicionamento**.
+O firmware rejeita amostras abaixo de 200 mV ou acima de 3000 mV, como no
+sketch recebido. Uma saída fora dessa faixa não é interpretada como corrente zero.
+
+1. Abra MonitorVagaCNN.ino na Arduino IDE, com o mesmo modelo_vaga.h
+   e secrets.h; mantenha as opções N8R2 e bibliotecas já utilizadas.
+2. Grave a ESP. Abra seu IP no roteador, com a mesma senha do painel.
+3. Na seção **Sensor de corrente**, deixe **AC RMS** para a entrada do
+   carregador. DC é apenas uma opção para ensaios de bancada.
+4. Após estabilizar o sensor, com **corrente realmente zero**, clique em
+   **Calibrar SEM corrente**. Aguarde ao menos cinco segundos
+   (três segundos de espera mais 2.000 amostras).
+   O comando z no Serial0, a 115200 baud, faz a mesma calibração.
+5. Ajuste o limiar comparando espera/recarga com um instrumento de referência.
+   O valor inicial de 1 A é uma configuração de partida, não uma calibração
+   validada para este sensor/carregador.
+
+Modo e limiar persistem em NVS. O zero não persiste: calibre após cada boot.
+Calibrar com corrente pode absorver corrente DC no zero ou elevar o residual
+AC e mascarar atividade; o programa não consegue garantir que o circuito esteja
+sem corrente só a partir da média da tensão.
+
+## Funcionamento
+
+- Uma tarefa dedicada, prioridade 2 no core 1, amostra aproximadamente a 1 kHz.
+  A câmera continua no core 0. Rede/Telegram permanecem nas rotinas existentes.
+- Cada janela contém 1.000 amostras. Mantidos Welford, média/DC, AC RMS
+  e RMS total do programa recebido. Não há buffer de mil floats.
+- Publicação protegida por seção crítica; o painel não acessa uma janela incompleta.
+- A taxa real, intervalos atrasados, maior intervalo e idade aparecem no JSON.
+  Menos de 700 amostras/s, mais de 5% de intervalos acima de 2 ms,
+  um intervalo acima de 20 ms, saturação ou leitura com quatro segundos de idade
+  tornam o consumo inconclusivo. São critérios iniciais de qualidade de amostragem,
+  que precisam ser avaliados com a carga real de câmera e Telegram.
+- AC usa o maior entre o limiar configurado e duas vezes o residual da calibração.
+  DC usa o módulo da corrente média e o limiar configurado.
+- Três janelas novas acima do limiar confirmam consumo_detectado.
+  Três abaixo de 80% do limiar confirmam abaixo_do_limiar.
+  Na faixa intermediária mantém o estado confirmado; sem estado anterior,
+  permanece inconclusivo. Repetir a mesma leitura no painel não conta como janela.
+- Não cria outro servidor nem outra rede Wi-Fi. Configuração Wi-Fi e autenticação
+  são as do firmware principal, não as do sketch autônomo.
+  A animação, gráfico e LED de GPIO2 daquele painel não foram incorporados;
+  leituras, modo, limiar e calibração estão no painel principal.
+
+## Telegram
+
+A deduplicação agora considera **vaga + consumo**. Assim, iniciar ou interromper
+consumo pode gerar nova mensagem mesmo com a vaga ainda ocupada.
+Continua a espera de 10 s para uma combinação com vaga livre/ocupada e de 30 s
+com vaga inconclusiva. É um filtro de estabilidade, não a tolerância de estacionamento.
+O valor e idade da leitura elétrica acompanham a foto. A leitura elétrica
+é próxima ao instante de montar o aviso, **não sincronizada com a exposição**.
+
+Os termos são deliberadamente consumo_detectado, abaixo_do_limiar e
+inconclusivo: corrente não mede o estado da bateria. Ainda não há decisão
+automática de infração, tolerância de permanência ou confirmação de carga concluída.
+Falha ou falta de calibração do sensor não impede a análise da câmera:
+a mensagem informa ocupação com consumo inconclusivo.
+
+## Validação e roteiro na placa
+
+Os testes de software usam a tarefa de aquisição real com ADC/relógio simulados:
+zero, sinal AC de 10 A RMS com componente DC de 2 A, cálculo RMS, confirmação
+por janelas distintas, histerese, residual, saturação e amostragem irregular.
+O teste do Telegram inclui mudança de consumo mantendo a ocupação.
+Isso não comprova exatidão elétrica ou coexistência temporal no hardware.
+
+Na placa, conferir:
+
+1. Antes de calibrar: consumo inconclusivo; câmera, painel e coleta continuam.
+2. Calibração sem corrente; comparar residual e taxa com sensor autônomo.
+3. Cargas conhecidas, primeiro sem e depois com câmera/Telegram/coleta ativos:
+   comparar corrente com instrumento, observar hz, atrasos,
+   maior_intervalo_us, memória e eventuais resets.
+4. Acionar/desacionar carga, conferir três janelas, histerese e mensagem.
+5. Desconectar o sinal do sensor: observar comportamento; ADC flutuante
+   não é diagnóstico garantido de desconexão.
+6. Reiniciar: ROI e modelo preservados; sensor pede nova calibração.
+
+Endpoints novos: POST /api/corrente/config (modo=ac|dc, limiar)
+e POST /api/corrente/calibrar, ambos protegidos pela autenticação do painel
+e X-Vaga-Token. GET /api/status inclui objeto corrente.

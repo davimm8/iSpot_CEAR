@@ -35,6 +35,12 @@
 #endif
 constexpr uint32_t TG_ESTAVEL_MS=10000, TG_INCONCLUSIVO_MS=30000;
 constexpr uint32_t TG_VALIDADE_MS=60000, TG_HTTP_MS=20000;
+// HSTS023R 200 A: saida 2,5 V +/- 625 mV, uma passagem, sem divisor.
+// ESP32-S3: GPIO4 e ADC1. GPIO32 do sketch WROOM original NAO e equivalente.
+constexpr uint8_t PIN_SENSOR=4;
+constexpr float PASSAGENS=1.0f, MV_POR_A=625.0f/200.0f*PASSAGENS;
+constexpr unsigned N_JANELA=1000, N_CALIBRACAO=2000;
+constexpr uint32_t SENSOR_OBSOLETO_MS=4000;
 constexpr size_t JPEG_CAP=256*1024, GRAY_CAP=1280*720;
 constexpr uint32_t HTTP_TIMEOUT_MS=6000, HTTP_TOTAL_MS=15000;
 constexpr uint32_t INTERVALO_MS=5000, WIFI_RETRY_MS=15000, OBSOLETO_MS=30000;
@@ -195,24 +201,54 @@ bool coletaAtiva=false, coletorVisto=false;
 uint32_t coletaIntervalo=240, coletorUltimo=0;
 String coletorResultado="Nenhum arquivo confirmado pelo coletor";
 
+struct LeituraCorrente {
+    float mv=0,zero=2500,dc=0,ac=0,total=0,ruidoZero=0,hz=0;
+    unsigned atrasos=0;
+    uint32_t instante=0,sequencia=0,maiorIntervaloUs=0;
+    bool calibrado=false,calibrando=false,erroZero=false,saturado=false;
+};
+LeituraCorrente leituraCorrente;
+portMUX_TYPE travaCorrente=portMUX_INITIALIZER_UNLOCKED;
+bool pedidoCalibracao=false,sensorTarefaOk=false;
+bool correnteModoAC=true;
+float correnteLimiar=1.0f;
+// Atualizados somente no loop, inclusive pelos handlers do painel.
+int atividadeCorrente=-1,candidatoCorrente=-1;
+unsigned confirmacoesCorrente=0;
+uint32_t sequenciaCorrente=0;
+
 struct AvisoTelegram {
     uint8_t *foto=nullptr;
     size_t tamanho=0;
     uint32_t revisao=0,criado=0;
     Estado estado=Estado::Inconclusiva;
     uint32_t geracao=0;
-    char texto[700]={};
+    int consumo=-1;
+    char texto[950]={};
 };
 QueueHandle_t filaAvisos=nullptr;
 std::atomic<bool> tgOcupado{false},tgBloqueado{false};
 std::atomic<uint32_t> tgRevisao{0},tgConcluido{0},tgOk{0},tgErros{0};
-std::atomic<int> tgEstadoEntregue{-1};
+std::atomic<int> tgEstadoEntregue{-1},tgConsumoEntregue{-2};
 std::atomic<uint32_t> tgGeracaoEntregue{0};
 std::atomic<const char *> tgEtapa{"desabilitado"};
 bool tgPronto=false;
 struct RespostaTelegram { char dados[4096]={};size_t usados=0;bool overflow=false;uint32_t inicio=0; };
 
 // 3. DECLARACOES DAS FUNCOES
+void iniciarSensorCorrente();
+void tarefaSensorCorrente(void *);
+LeituraCorrente copiarCorrente();
+void solicitarCalibracaoCorrente();
+bool correnteValida(const LeituraCorrente &l,uint32_t agora);
+const char *motivoCorrente(const LeituraCorrente &l,uint32_t agora);
+const char *nomeConsumo(int estado);
+void atualizarCorrente(uint32_t agora);
+void atualizarAtividadeCorrente(const LeituraCorrente &l,uint32_t agora);
+void adicionarCorrenteJSON(cJSON *j);
+void configurarCorrente();
+void anexarCorrenteTelegram(AvisoTelegram &a,uint32_t agora);
+
 void iniciarTelegramCNN();
 void atualizarTelegramCNN(uint32_t agora);
 void tarefaTelegramCNN(void *);
@@ -292,6 +328,7 @@ void setup() {
     if(xTaskCreatePinnedToCore(tarefaCamera,"vaga_cnn",16384,nullptr,1,&trabalhador,0)!=pdPASS) {
         falhaFatal=true;etapa="falha_criar_tarefa";return;
     }
+    iniciarSensorCorrente();
     iniciarTelegramCNN();
     pronto=true;
 }
@@ -303,6 +340,7 @@ void loop() {
         manterWifi(agora);
         servidor.handleClient();
         agendarCaptura(agora);
+        atualizarCorrente(millis());
         atualizarTelegramCNN(millis());
     }
     informarSerial(agora);
@@ -527,6 +565,7 @@ void servirStatus() {
     cJSON_AddNumberToObject(j,"p_occupied",s.probOcupada);cJSON_AddNumberToObject(j,"frame",s.quadro);
     cJSON_AddNumberToObject(j,"width",s.largura);cJSON_AddNumberToObject(j,"height",s.altura);
     cJSON_AddNumberToObject(j,"sample_width",96);cJSON_AddNumberToObject(j,"sample_height",s.alturaAmostra);
+    adicionarCorrenteJSON(j);
     cJSON_AddStringToObject(j,"telegram",tgEtapa.load());
     cJSON_AddNumberToObject(j,"telegram_ok",tgOk.load());
     cJSON_AddNumberToObject(j,"telegram_erros",tgErros.load());
@@ -575,6 +614,13 @@ void configurarPainel() {
     const char *headers[]={"X-Vaga-Token"};servidor.collectHeaders(headers,1);
     servidor.on("/",HTTP_GET,[]{if(autorizar()){String page=FPSTR(HTML);page.replace("%TOKEN_HTML%",tokenPainel);servidor.send(200,"text/html; charset=utf-8",page);}});
     servidor.on("/api/status",HTTP_GET,servirStatus);
+    servidor.on("/api/corrente/config",HTTP_POST,configurarCorrente);
+    servidor.on("/api/corrente/calibrar",HTTP_POST,[]{
+        if(!autorizar(true))return;
+        if(!sensorTarefaOk){servidor.send(503,"text/plain","Sensor indisponivel");return;}
+        solicitarCalibracaoCorrente();
+        servidor.send(200,"text/plain","Mantenha corrente ZERO por pelo menos 5 segundos.");
+    });
     servidor.on("/frame.jpg",HTTP_GET,[]{servirImagem(false);});
     servidor.on("/sample.pgm",HTTP_GET,[]{servirImagem(true);});
     servidor.on("/api/roi",HTTP_POST,salvarRoi);
@@ -593,7 +639,14 @@ const char HTML[] PROGMEM=R"HTML(<!doctype html><html lang="pt-br"><meta charset
 <title>Vaga CNN</title><style>body{font:16px system-ui;max-width:960px;margin:24px auto;padding:12px;background:#f4f6fa}canvas{width:100%;border:1px solid #777;touch-action:none}button,a{padding:10px;margin:6px;display:inline-block}pre{white-space:pre-wrap}input{width:70px}</style>
 <h1>Vaga: classificador CNN</h1><p>Arraste para delimitar a vaga. Largura original mínima: 96 pixels. A saída terá largura 96 e altura proporcional (32 a 192), sem margens nem deformação. Salve antes de coletar. Não altere a região durante uma sessão.</p>
 <canvas id="view" width="640" height="360"></canvas><p id="roi"></p><button id="save">Salvar região</button><button id="refresh">Atualizar foto</button><a href="/sample.pgm">Baixar entrada da CNN (PGM)</a>
-<p id="msg"></p><pre id="status"></pre><p>Sem modelo treinado e validado, a resposta permanece inconclusiva. A pontuação da rede não é garantia de acerto. Envia mudanças estáveis ao Telegram quando configurado. Não identifica recarga ou LEDs.</p>
+<p id="msg"></p><pre id="status"></pre><p>Sem modelo treinado e validado, a resposta permanece inconclusiva. A pontuação da rede não é garantia de acerto. Envia mudanças estáveis ao Telegram quando configurado. A corrente indica consumo no circuito; não confirma carga concluída nem identifica LEDs.</p>
+<h2>Sensor de corrente</h2>
+<p>HSTS023R 200 A no GPIO4 (ESP32-S3). Calibre sem corrente a cada reinício. O consumo é analisado na ESP mesmo com esta página fechada.</p>
+<p id="correnteResumo">Aguardando leitura.</p>
+<label>Modo <select id="correnteModo"><option value="ac">AC RMS · carregador</option><option value="dc">DC · bancada</option></select></label>
+<label>Limiar (A) <input id="correnteLimiar" type="number" min="0.1" max="200" step="0.1" value="1"></label>
+<button id="correnteAplicar">Aplicar medição</button><button id="correnteCalibrar">Calibrar SEM corrente</button>
+<p id="correnteMensagem"></p>
 <h2>Coleta automática no computador</h2>
 <p>Mantenha coletar_automatico.py rodando em um computador ligado, sem suspensão e na mesma rede. Fechar esta página não interrompe o coletor. O celular apenas controla a coleta; os arquivos ficam no computador.</p>
 <label>Intervalo em segundos (mínimo 30): <input id="intervalo" type="number" min="30" max="86400" value="240"></label>
@@ -613,7 +666,14 @@ document.getElementById('coletaOn').onclick=()=>configurarColeta(true);
 document.getElementById('coletaOff').onclick=()=>configurarColeta(false);
 async function lerColeta(){const r=await fetch('/api/coleta');if(!r.ok)throw Error('Falha ao consultar coleta');const s=await r.json();document.getElementById('coletaInfo').textContent=(s.enabled?'Habilitada':'Desabilitada')+' | intervalo '+s.interval_s+' s | coletor '+(s.collector_online?'conectado':'ausente: nenhum salvamento garantido')+' | '+s.result;}
 async function atualizarColeta(){try{await lerColeta()}catch(e){document.getElementById('coletaInfo').textContent=e.message}finally{setTimeout(atualizarColeta,5000)}}atualizarColeta();
-async function status(){try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error('Painel indisponível');const s=await r.json();document.getElementById('status').textContent=JSON.stringify(s,null,2);if(!editando){roi=s.roi;desenhar()}}catch(e){document.getElementById('status').textContent=e.message}finally{setTimeout(status,2000)}}
+let correnteInicializada=false;
+async function comandoCorrente(caminho,body){try{const r=await fetch(caminho,{method:'POST',headers:{'X-Vaga-Token':token},body});document.getElementById('correnteMensagem').textContent=await r.text()}catch(e){document.getElementById('correnteMensagem').textContent=e.message}}
+document.getElementById('correnteAplicar').onclick=()=>comandoCorrente('/api/corrente/config',new URLSearchParams({modo:document.getElementById('correnteModo').value,limiar:document.getElementById('correnteLimiar').value}));
+document.getElementById('correnteCalibrar').onclick=()=>{if(confirm('Confirma que o circuito está SEM corrente?'))comandoCorrente('/api/corrente/calibrar',new URLSearchParams())};
+function mostrarCorrente(l){if(!l)return;if(!correnteInicializada){document.getElementById('correnteModo').value=l.modo;document.getElementById('correnteLimiar').value=l.limiar_a;correnteInicializada=true}
+document.getElementById('correnteResumo').textContent=l.estado+' | '+l.motivo+' | AC '+l.ac_a.toFixed(2)+' A | DC '+l.dc_a.toFixed(2)+' A | '+l.hz.toFixed(0)+' amostras/s | limiar efetivo '+l.limiar_efetivo_a.toFixed(2)+' A';
+document.getElementById('correnteCalibrar').disabled=l.calibrando;}
+async function status(){try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error('Painel indisponível');const s=await r.json();mostrarCorrente(s.corrente);document.getElementById('status').textContent=JSON.stringify(s,null,2);if(!editando){roi=s.roi;desenhar()}}catch(e){document.getElementById('status').textContent=e.message}finally{setTimeout(status,2000)}}
 status();foto();</script></html>)HTML";
 
 // Transporte ONVIF/Digest reutilizado da versao validada do projeto.
@@ -1160,6 +1220,7 @@ void atualizarTelegramCNN(uint32_t agora) {
     if(!tgPronto || tgBloqueado || !modeloOK || !LIBERAR_CLASSIFICACAO)return;
     static bool temCandidato=false;static Estado candidato=Estado::Inconclusiva;
     static uint32_t inicio=0,geracao=0,tentativa=0;
+    static int consumoCandidato=-2;
     Situacao s;
     if(xSemaphoreTake(mutexDados,0)!=pdTRUE)return;
     s=situacao;xSemaphoreGive(mutexDados);
@@ -1171,17 +1232,19 @@ void atualizarTelegramCNN(uint32_t agora) {
     if(visual && !strcmp(s.motivo,"confirmando_quadros")){
         temCandidato=false;return;
     }
-    if(!temCandidato || estado!=candidato || geracao!=s.geracao){
+    int consumo=atividadeCorrente;
+    if(!temCandidato || estado!=candidato || geracao!=s.geracao || consumo!=consumoCandidato){
+        consumoCandidato=consumo;
         candidato=estado;geracao=s.geracao;inicio=agora;temCandidato=true;
         ++tgRevisao;
     }
     const uint32_t revisao=tgRevisao.load();
-    if(tgEstadoEntregue==(int)estado && tgGeracaoEntregue==s.geracao)return;
+    if(tgEstadoEntregue==(int)estado && tgGeracaoEntregue==s.geracao && tgConsumoEntregue==consumo)return;
     uint32_t minimo=estado==Estado::Inconclusiva?TG_INCONCLUSIVO_MS:TG_ESTAVEL_MS;
     if(agora-inicio<minimo || tgConcluido==revisao || tgOcupado || agora-tentativa<2000)return;
     tentativa=agora;
     bool livre=false;if(!tgOcupado.compare_exchange_strong(livre,true))return;
-    AvisoTelegram a{};a.criado=agora;a.revisao=revisao;a.estado=estado;a.geracao=s.geracao;
+    AvisoTelegram a{};a.criado=agora;a.revisao=revisao;a.estado=estado;a.geracao=s.geracao;a.consumo=consumo;
     if(visual){
         if(!s.jpegBytes || s.jpegBytes>JPEG_CAP){tgOcupado=false;return;}
         a.foto=(uint8_t*)heap_caps_malloc(s.jpegBytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
@@ -1197,9 +1260,10 @@ void atualizarTelegramCNN(uint32_t agora) {
     time_t instante=visual?s.instante:time(nullptr);
     if(instante>1700000000){instante-=3*3600;struct tm tmLocal;gmtime_r(&instante,&tmLocal);strftime(data,sizeof(data),"%d/%m/%Y %H:%M:%S UTC-3",&tmLocal);}
     if(visual)snprintf(a.texto,sizeof(a.texto),
-        "Vaga: %s\nMotivo: %s\nDecisao: %s\nQuadro: %lu\nPontuacao CNN ocupada: %.4f\nModelo: %s\nROI x/y/w/h: %.4f/%.4f/%.4f/%.4f\nFoto completa usada nesta analise. Recarga nao avaliada.",
+        "Vaga: %s\nMotivo: %s\nDecisao: %s\nQuadro: %lu\nPontuacao CNN ocupada: %.4f\nModelo: %s\nROI x/y/w/h: %.4f/%.4f/%.4f/%.4f\nFoto completa usada nesta analise. Estado da bateria nao inferido.",
         nomeEstado(estado),motivo,data,(unsigned long)s.quadro,s.probOcupada,modelo::ID,s.roi.x,s.roi.y,s.roi.w,s.roi.h);
-    else snprintf(a.texto,sizeof(a.texto),"Vaga: inconclusiva\nMotivo: %s\nEtapa da camera: %s\nRegistro: %s\nSem foto atual valida. Recarga nao avaliada.",motivo,etapa.load(),data);
+    else snprintf(a.texto,sizeof(a.texto),"Vaga: inconclusiva\nMotivo: %s\nEtapa da camera: %s\nRegistro: %s\nSem foto atual valida. Estado da bateria nao inferido.",motivo,etapa.load(),data);
+    anexarCorrenteTelegram(a,agora);
     if(xQueueSend(filaAvisos,&a,0)!=pdTRUE){free(a.foto);tgOcupado=false;return;}
     tgEtapa="aviso_na_fila";
 }
@@ -1288,7 +1352,7 @@ void tarefaTelegramCNN(void *) {
             tgEtapa="enviando";bool permanente=false;uint32_t espera=5000;
             bool ok=enviarTelegramCNN(a,permanente,espera);++tentativas;
             inicioEspera=millis();duracaoEspera=ok?4000:espera;
-            if(ok){++tgOk;tgGeracaoEntregue=a.geracao;tgEstadoEntregue=(int)a.estado;tgEtapa="entrega_confirmada";break;}
+            if(ok){++tgOk;tgGeracaoEntregue=a.geracao;tgEstadoEntregue=(int)a.estado;tgConsumoEntregue=a.consumo;tgEtapa="entrega_confirmada";break;}
             ++tgErros;
             if(permanente){tgBloqueado=true;tgEtapa="confira_token_grupo_permissoes";break;}
             if(tentativas>=3){tgEtapa="falha_apos_3_tentativas";break;}
@@ -1297,4 +1361,195 @@ void tarefaTelegramCNN(void *) {
         if(millis()-a.criado>=TG_VALIDADE_MS || a.revisao!=tgRevisao)tgEtapa="aviso_expirado";
         free(a.foto);tgConcluido=a.revisao;tgOcupado=false;
     }
+}
+
+// Corrente: aquisicao independente da camera e da rede.
+void tarefaSensorCorrente(void *) {
+  TickType_t referencia = xTaskGetTickCount();
+  const TickType_t periodo = pdMS_TO_TICKS(1) > 0 ? pdMS_TO_TICKS(1) : 1;
+  LeituraCorrente local;
+  unsigned n = 0, atrasos = 0;
+  double media = 0, m2 = 0;
+  uint32_t inicioCal = 0, primeiroUs = 0, anteriorUs = 0;
+  bool foraFaixa = false;
+  uint32_t maiorIntervaloUs=0;
+  for (;;) {
+    vTaskDelayUntil(&referencia, periodo);
+    TickType_t agoraTick = xTaskGetTickCount();
+    if (TickType_t(agoraTick - referencia) >= periodo) referencia = agoraTick;
+    bool calibrar;
+    portENTER_CRITICAL(&travaCorrente);
+    calibrar = pedidoCalibracao;
+    pedidoCalibracao = false;
+    portEXIT_CRITICAL(&travaCorrente);
+    if (calibrar) {
+      local.calibrando = true; local.calibrado = false; local.erroZero = false;
+      inicioCal = millis(); n = 0; media = m2 = 0;
+      atrasos = 0; foraFaixa = false; anteriorUs = 0; maiorIntervaloUs=0;
+    }
+    if (local.calibrando && millis() - inicioCal < 3000) continue;
+    uint32_t agoraUs = micros();
+    if (!n) primeiroUs = agoraUs;
+    else {
+      uint32_t intervalo=agoraUs-anteriorUs;
+      if(intervalo>2000)++atrasos;
+      if(intervalo>maiorIntervaloUs)maiorIntervaloUs=intervalo;
+    }
+    anteriorUs = agoraUs;
+    float mv = analogReadMilliVolts(PIN_SENSOR);
+    foraFaixa |= mv < 200 || mv > 3000;
+    if (local.calibrado) {
+      // Faixa indicada pelo datasheet: +/- 240 A, para esta versao de 200 A.
+      foraFaixa |= fabsf(mv - local.zero) > MV_POR_A * 240.0f / PASSAGENS;
+    }
+    ++n;
+    double delta = mv - media;
+    media += delta / n;
+    m2 += delta * (mv - media); // Welford: variancia estavel numericamente.
+    unsigned alvo = local.calibrando ? N_CALIBRACAO : N_JANELA;
+    if (n < alvo) continue;
+
+    float variancia = float(m2 / n);
+    if (variancia < 0) variancia = 0;
+    local.mv = media;
+    local.hz = (n - 1) * 1000000.0 / uint32_t(agoraUs - primeiroUs);
+    local.atrasos = atrasos;
+    local.maiorIntervaloUs=maiorIntervaloUs;
+    local.saturado = foraFaixa;
+    if (local.calibrando) {
+      local.zero = media;
+      local.ruidoZero = sqrtf(variancia) / MV_POR_A;
+      local.calibrado = !foraFaixa && media >= 2300 && media <= 2700 && local.hz>=700 && atrasos<=alvo/20 && maiorIntervaloUs<=20000;
+      local.erroZero = !local.calibrado;
+      local.calibrando = false;
+    }
+    local.dc = (media - local.zero) / MV_POR_A;
+    local.ac = sqrtf(variancia) / MV_POR_A;
+    local.total = sqrtf(local.dc * local.dc + local.ac * local.ac);
+    local.instante = millis();++local.sequencia;
+    portENTER_CRITICAL(&travaCorrente);
+    // Nao sobrescreve a indicacao de um pedido feito no meio desta janela.
+    if (!pedidoCalibracao) leituraCorrente = local;
+    portEXIT_CRITICAL(&travaCorrente);
+    n = 0; media = m2 = 0; atrasos = 0; foraFaixa = false; maiorIntervaloUs=0;
+  }
+}
+
+
+LeituraCorrente copiarCorrente() {
+    portENTER_CRITICAL(&travaCorrente);
+    LeituraCorrente l=leituraCorrente;
+    portEXIT_CRITICAL(&travaCorrente);
+    return l;
+}
+void solicitarCalibracaoCorrente() {
+    portENTER_CRITICAL(&travaCorrente);
+    pedidoCalibracao=true;leituraCorrente.calibrando=true;
+    leituraCorrente.calibrado=false;leituraCorrente.erroZero=false;
+    portEXIT_CRITICAL(&travaCorrente);
+    atividadeCorrente=candidatoCorrente=-1;confirmacoesCorrente=0;
+}
+void iniciarSensorCorrente() {
+    pinMode(PIN_SENSOR,INPUT);analogReadResolution(12);
+    analogSetPinAttenuation(PIN_SENSOR,ADC_11db);
+    if(nvsOK){
+        correnteModoAC=preferencias.getBool("sensor_ac",true);
+        correnteLimiar=preferencias.getFloat("sensor_lim",1.0f);
+        if(!isfinite(correnteLimiar)||correnteLimiar<.1f||correnteLimiar>200) correnteLimiar=1;
+    }
+    // Prioridade 2, core 1; camera no core 0. Dorme entre as amostras.
+    sensorTarefaOk=xTaskCreatePinnedToCore(tarefaSensorCorrente,"corrente",4096,nullptr,2,nullptr,1)==pdPASS;
+    CONSOLE.printf("[CORRENTE] GPIO%u | tarefa=%s | calibre SEM corrente no painel ou comando z\n",
+        PIN_SENSOR,sensorTarefaOk?"ok":"falha");
+}
+// CORRENTE_LOGICA_BEGIN: exercitado tambem no teste em computador.
+bool correnteValida(const LeituraCorrente &l,uint32_t agora) {
+    return sensorTarefaOk && l.sequencia && l.calibrado && !l.calibrando &&
+        !l.saturado && agora-l.instante<SENSOR_OBSOLETO_MS &&
+        isfinite(l.ac) && isfinite(l.dc) && l.hz>=700 &&
+        l.atrasos<=N_JANELA/20 && l.maiorIntervaloUs<=20000;
+}
+const char *nomeConsumo(int estado) {
+    return estado==1?"consumo_detectado":estado==0?"abaixo_do_limiar":"inconclusivo";
+}
+void atualizarAtividadeCorrente(const LeituraCorrente &l,uint32_t agora) {
+    if(!correnteValida(l,agora)){
+        atividadeCorrente=candidatoCorrente=-1;confirmacoesCorrente=0;return;
+    }
+    if(l.sequencia==sequenciaCorrente)return;
+    sequenciaCorrente=l.sequencia;
+    float limite=correnteModoAC?fmaxf(correnteLimiar,2*l.ruidoZero):correnteLimiar;
+    float valor=correnteModoAC?l.ac:fabsf(l.dc);
+    int candidato=valor>=limite?1:valor<limite*.8f?0:-1;
+    // Na banda de histerese mantem o estado ja confirmado.
+    if(candidato<0){candidatoCorrente=-1;confirmacoesCorrente=0;return;}
+    if(candidato!=candidatoCorrente){candidatoCorrente=candidato;confirmacoesCorrente=0;}
+    if(confirmacoesCorrente<3)++confirmacoesCorrente;
+    if(confirmacoesCorrente>=3)atividadeCorrente=candidato;
+}
+// CORRENTE_LOGICA_END
+const char *motivoCorrente(const LeituraCorrente &l,uint32_t agora) {
+    if(!sensorTarefaOk)return "falha_tarefa";
+    if(l.calibrando)return "calibrando_sem_corrente";
+    if(l.erroZero)return "calibracao_rejeitada_tensao_ou_amostragem";
+    if(!l.calibrado)return "calibre_sem_corrente";
+    if(!l.sequencia || agora-l.instante>=SENSOR_OBSOLETO_MS)return "leitura_antiga";
+    if(l.saturado)return "sinal_fora_faixa";
+    if(!correnteValida(l,agora))return "amostragem_irregular";
+    return atividadeCorrente<0?"confirmando_janelas":"medicao_disponivel";
+}
+void atualizarCorrente(uint32_t agora) {
+    if(CONSOLE.available()){char c=CONSOLE.read();if((c=='z'||c=='Z')&&sensorTarefaOk)solicitarCalibracaoCorrente();}
+    LeituraCorrente l=copiarCorrente();
+    agora=millis(); // A tarefa pode publicar uma janela entre a chamada e a copia.
+    atualizarAtividadeCorrente(l,agora);
+    static uint32_t ultimo=0;
+    if(agora-ultimo>=5000){
+        ultimo=agora;
+        CONSOLE.printf("[CORRENTE] AC=%.2fA DC=%.2fA %s | %s | %.0fHz atrasos=%u\n",
+            l.ac,l.dc,nomeConsumo(atividadeCorrente),motivoCorrente(l,agora),l.hz,l.atrasos);
+    }
+}
+void adicionarCorrenteJSON(cJSON *j) {
+    LeituraCorrente l=copiarCorrente();uint32_t agora=millis();
+    cJSON *c=cJSON_AddObjectToObject(j,"corrente");if(!c)return;
+    cJSON_AddNumberToObject(c,"gpio",PIN_SENSOR);
+    cJSON_AddBoolToObject(c,"valida",correnteValida(l,agora));
+    cJSON_AddBoolToObject(c,"calibrando",l.calibrando);
+    cJSON_AddStringToObject(c,"estado",nomeConsumo(correnteValida(l,agora)?atividadeCorrente:-1));
+    cJSON_AddStringToObject(c,"motivo",motivoCorrente(l,agora));
+    cJSON_AddStringToObject(c,"modo",correnteModoAC?"ac":"dc");
+    cJSON_AddNumberToObject(c,"limiar_a",correnteLimiar);
+    cJSON_AddNumberToObject(c,"limiar_efetivo_a",correnteModoAC?fmaxf(correnteLimiar,2*l.ruidoZero):correnteLimiar);
+    cJSON_AddNumberToObject(c,"mv",l.mv);cJSON_AddNumberToObject(c,"zero_mv",l.zero);
+    cJSON_AddNumberToObject(c,"ruido_a",l.ruidoZero);cJSON_AddNumberToObject(c,"ac_a",l.ac);
+    cJSON_AddNumberToObject(c,"dc_a",l.dc);cJSON_AddNumberToObject(c,"total_a",l.total);
+    cJSON_AddNumberToObject(c,"hz",l.hz);cJSON_AddNumberToObject(c,"atrasos",l.atrasos);
+    cJSON_AddNumberToObject(c,"maior_intervalo_us",l.maiorIntervaloUs);
+    cJSON_AddNumberToObject(c,"idade_ms",agora-l.instante);
+    cJSON_AddNumberToObject(c,"sequencia",l.sequencia);
+}
+void configurarCorrente() {
+    if(!autorizar(true))return;
+    String modo=servidor.arg("modo"),valor=servidor.arg("limiar");char *fim=nullptr;
+    float limite=strtof(valor.c_str(),&fim);
+    if((modo!="ac"&&modo!="dc")||valor.isEmpty()||*fim||!isfinite(limite)||limite<.1f||limite>200){
+        servidor.send(400,"text/plain","Use modo ac/dc e limiar de 0.1 a 200 A.");return;
+    }
+    if(!nvsOK){servidor.send(503,"text/plain","Memoria de configuracao indisponivel.");return;}
+    if(!preferencias.putBool("sensor_ac",modo=="ac")||preferencias.putFloat("sensor_lim",limite)!=sizeof(float)){
+        servidor.send(500,"text/plain","Falha ao persistir configuracao. Confira apos reiniciar.");return;
+    }
+    correnteModoAC=modo=="ac";correnteLimiar=limite;
+    atividadeCorrente=candidatoCorrente=-1;confirmacoesCorrente=0;
+    servidor.send(200,"text/plain","Modo e limiar salvos. Aguarde tres janelas novas.");
+}
+void anexarCorrenteTelegram(AvisoTelegram &a,uint32_t agora) {
+    LeituraCorrente l=copiarCorrente();
+    agora=millis();
+    size_t n=strlen(a.texto);
+    if(correnteValida(l,agora))
+        snprintf(a.texto+n,sizeof(a.texto)-n,"\nCircuito: %s\nCorrente %s: %.2f A; janela de %u ms atras.\nMedicao eletrica proxima ao aviso, nao sincronizada com a foto.",
+            nomeConsumo(a.consumo),correnteModoAC?"AC RMS":"DC",correnteModoAC?l.ac:l.dc,agora-l.instante);
+    else snprintf(a.texto+n,sizeof(a.texto)-n,"\nCircuito: inconclusivo (%s).",motivoCorrente(l,agora));
 }
