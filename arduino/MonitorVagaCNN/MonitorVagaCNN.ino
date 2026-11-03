@@ -635,28 +635,97 @@ void configurarPainel() {
     });
     servidor.onNotFound([]{servidor.send(404);});servidor.begin();
 }
-const char HTML[] PROGMEM=R"HTML(<!doctype html><html lang="pt-br"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Vaga CNN</title><style>body{font:16px system-ui;max-width:960px;margin:24px auto;padding:12px;background:#f4f6fa}canvas{width:100%;border:1px solid #777;touch-action:none}button,a{padding:10px;margin:6px;display:inline-block}pre{white-space:pre-wrap}input{width:70px}</style>
-<h1>Vaga: classificador CNN</h1><p>Arraste para delimitar a vaga. Largura original mínima: 96 pixels. A saída terá largura 96 e altura proporcional (32 a 192), sem margens nem deformação. Salve antes de coletar. Não altere a região durante uma sessão.</p>
-<canvas id="view" width="640" height="360"></canvas><p id="roi"></p><button id="save">Salvar região</button><button id="refresh">Atualizar foto</button><a href="/sample.pgm">Baixar entrada da CNN (PGM)</a>
-<p id="msg"></p><pre id="status"></pre><p>Sem modelo treinado e validado, a resposta permanece inconclusiva. A pontuação da rede não é garantia de acerto. Envia mudanças estáveis ao Telegram quando configurado. A corrente indica consumo no circuito; não confirma carga concluída nem identifica LEDs.</p>
-<h2>Sensor de corrente</h2>
-<p>HSTS023R 200 A no GPIO4 (ESP32-S3). Calibre sem corrente a cada reinício. O consumo é analisado na ESP mesmo com esta página fechada.</p>
-<p id="correnteResumo">Aguardando leitura.</p>
-<label>Modo <select id="correnteModo"><option value="ac">AC RMS · carregador</option><option value="dc">DC · bancada</option></select></label>
-<label>Limiar (A) <input id="correnteLimiar" type="number" min="0.1" max="200" step="0.1" value="1"></label>
-<button id="correnteAplicar">Aplicar medição</button><button id="correnteCalibrar">Calibrar SEM corrente</button>
-<p id="correnteMensagem"></p>
-<h2>Coleta automática no computador</h2>
-<p>Mantenha coletar_automatico.py rodando em um computador ligado, sem suspensão e na mesma rede. Fechar esta página não interrompe o coletor. O celular apenas controla a coleta; os arquivos ficam no computador.</p>
-<label>Intervalo em segundos (mínimo 30): <input id="intervalo" type="number" min="30" max="86400" value="240"></label>
-<button id="coletaOn">Habilitar / aplicar intervalo</button><button id="coletaOff">Desabilitar coleta</button><p id="coletaInfo"></p>
-<script>
+const char HTML[] PROGMEM=R"HTML(<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fluxo · Vaga e consumo</title><style>
+:root{color-scheme:dark;--bg:#0b121b;--panel:#14202d;--muted:#9eafc2;--green:#5be6b0;--line:#2a3a4d}*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 85% 0%,#18342f 0%,transparent 45%),var(--bg);color:#eef4fc;font:15px system-ui,Segoe UI,sans-serif}
+main{max-width:1160px;margin:auto;padding:32px 24px}header{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:24px}
+h1{font-size:30px;letter-spacing:-1px;margin:6px 0}h2{font-size:18px;margin:0 0 16px}.eyebrow{color:var(--green);font-size:12px;letter-spacing:2px;text-transform:uppercase}
+p{line-height:1.55}.muted,small{color:var(--muted)}button{padding:12px 17px;border-radius:10px;border:1px solid var(--line);background:#23354a;color:#eef4fc;font:600 14px system-ui;cursor:pointer}
+button.primary{background:var(--green);color:#09251b;border:0}button:disabled{opacity:.4;cursor:default}.actions{display:flex;flex-wrap:wrap;gap:8px}.card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:24px}
+.layout{display:grid;grid-template-columns:1.45fr 1fr;gap:20px}.badge{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);padding:7px 12px;border-radius:30px;font-size:12px}.dot{height:7px;width:7px;background:#90a3b7;border-radius:50%}
+#hero.active .dot{background:var(--green);box-shadow:0 0 12px var(--green)}#state{font-size:24px;font-weight:650;margin:20px 0 4px}.station{width:100%;height:205px;margin:16px 0}
+.flow{stroke:#5be6b0;stroke-dasharray:10 12;opacity:0}#hero.active .flow{opacity:1;animation:flow 1s linear infinite}@keyframes flow{to{stroke-dashoffset:-44}}
+.bulb{fill:#455c71}#hero.active .bulb{fill:var(--green)}.reading{display:flex;align-items:baseline;gap:10px}.reading strong{font-size:64px;letter-spacing:-3px}.reading span{font-size:24px;color:var(--muted)}
+.track{background:#26374a;height:9px;border-radius:9px;margin:18px 0 8px;overflow:hidden}.track div{height:100%;width:0;background:var(--green);transition:width .5s}
+.mini{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:20px 0}.mini .card{padding:16px}.mini strong{display:block;font-size:24px;margin:8px 0}.chart{margin-top:20px}canvas{width:100%;height:210px;display:block}
+label{display:block;color:var(--muted);font-size:13px;margin:17px 0 7px}select,input{width:100%;padding:11px;border:1px solid #3d5269;border-radius:8px;background:#0d1723;color:#eef4fc;font:inherit}.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.notice{border-left:3px solid #d9ad65;padding:8px 13px;color:#dec79f;font-size:13px;margin-top:20px}.statusline{margin:14px 0;min-height:40px;color:var(--muted)}#demoBadge{background:#4a3519;border-color:#9b7534;color:#ffd68b}dl{display:grid;grid-template-columns:1fr auto;gap:10px;font-size:13px;color:var(--muted)}dd{margin:0;color:#eef4fc}footer{margin-top:22px;color:var(--muted);font-size:12px;line-height:1.7}
+[hidden]{display:none!important}@media(max-width:850px){.layout{grid-template-columns:1fr}header{align-items:flex-start;flex-direction:column}}@media(max-width:480px){main{padding:20px 12px}.card{padding:18px}.mini{grid-template-columns:1fr}.two{grid-template-columns:1fr}.reading strong{font-size:52px}}
+@media(prefers-reduced-motion:reduce){.flow{animation:none!important}.track div{transition:none}}
+
+a{color:var(--green);text-decoration:none}a:hover{text-decoration:underline}
+button:hover{filter:brightness(1.12)}button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--green);outline-offset:4px}
+.layout>*{min-width:0}.summary{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:20px 0}
+.summary .card{padding:20px}.summary strong{display:block;font-size:23px;margin:10px 0}
+.summary small{line-height:1.5}.section{margin-top:24px}.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.section-head h2{margin:0}.camera-layout{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(230px,1fr);gap:24px;margin-top:20px}
+#view{width:100%;height:auto;display:block;background:#0b121b;border:1px solid var(--line);border-radius:10px;touch-action:none}
+.helper{font-size:13px;color:var(--muted);line-height:1.6}.data{font-size:13px;overflow-wrap:anywhere}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.5;max-height:480px;overflow:auto}
+summary{cursor:pointer;font-weight:600}.statusline{overflow-wrap:anywhere}
+.two label:first-child{margin-top:0}.col-actions{margin-top:15px}
+@media(max-width:850px){.camera-layout{grid-template-columns:1fr}.summary{grid-template-columns:1fr}.summary strong{font-size:22px}}
+</style></head><body><main>
+<header><div><span class="eyebrow">Fluxo · Monitoramento local</span><h1>Vaga e consumo elétrico</h1><small>Câmera, sensor de corrente e notificações em uma ESP32.</small></div>
+<nav class="actions" aria-label="Seções"><a href="#cameraSection">Câmera</a><a href="#medicao">Medição</a><a href="#coletaSection">Coleta</a></nav></header>
+<p id="connection" class="statusline" role="status">Conectando ao painel da ESP32…</p>
+<section class="summary" aria-label="Resumo do sistema">
+<div class="card"><small>VAGA</small><strong id="vagaEstado">Aguardando</strong><small id="vagaDetalhe">Aguardando análise da câmera.</small></div>
+<div class="card"><small>CIRCUITO DO CARREGADOR</small><strong id="consumoEstado">Aguardando</strong><small id="consumoDetalhe">Aguardando uma leitura válida.</small></div>
+<div class="card"><small>TELEGRAM</small><strong id="telegramEstado">Aguardando</strong><small id="telegramDetalhe">O envio continua com o painel fechado.</small></div>
+</section>
+<div class="layout" id="medicao"><section class="card" id="hero">
+<span class="badge"><span class="dot"></span><span id="badgeText">SEM DADOS</span></span>
+<div id="state">Aguardando conexão</div><p id="stateDetail" class="muted">A atividade depende da medição confirmada pela ESP32.</p>
+<svg class="station" viewBox="0 0 560 220" role="img" aria-label="Ilustração de um carregador conectado a um carro">
+<path d="M25 199H535" stroke="#33495e" stroke-width="2"/><rect x="43" y="26" width="88" height="170" rx="12" fill="#23394c" stroke="#638198" stroke-width="2"/>
+<rect x="57" y="42" width="60" height="64" rx="7" fill="#0c1825"/><path d="M89 50L72 77H86L80 96L102 67H89Z" class="bulb"/>
+<circle cx="88" cy="128" r="6" class="bulb"/><path d="M130 80H151V160Q151 181 177 181H207V130H252" fill="none" stroke="#466074" stroke-width="8" stroke-linejoin="round"/>
+<path d="M130 80H151V160Q151 181 177 181H207V130H252" fill="none" stroke-width="4" class="flow"/>
+<path d="M246 157V128Q246 111 267 107L306 68Q314 61 331 61H407Q424 61 438 78L462 107L498 115Q514 120 514 137V163H246Z" fill="#2c465a" stroke="#7b9bb1" stroke-width="2"/>
+<path d="M285 104L318 75H346V104ZM357 75H406Q417 75 426 87L440 104H357Z" fill="#112331" stroke="#506b81"/>
+<path d="M355 112V151M389 116H405" stroke="#7b9bb1" stroke-width="2"/><rect x="252" y="121" width="12" height="9" rx="3" class="bulb"/>
+<circle cx="301" cy="165" r="29" fill="#0b121b" stroke="#71889d" stroke-width="3"/><circle cx="301" cy="165" r="14" fill="#30465a"/>
+<circle cx="459" cy="165" r="29" fill="#0b121b" stroke="#71889d" stroke-width="3"/><circle cx="459" cy="165" r="14" fill="#30465a"/>
+</svg>
+<small id="readingLabel">CORRENTE AC EFICAZ</small><div class="reading"><strong id="current">—</strong><span>A</span></div>
+<div class="track"><div id="bar"></div></div><small id="scaleText">Escala visual de 0 a 32 A — não representa carga da bateria.</small>
+</section>
+<aside class="card"><h2>Controle da medição</h2>
+<label for="correnteModo">Tipo de corrente</label><select id="correnteModo"><option value="ac">AC · entrada do carregador</option><option value="dc">DC · teste de bancada</option></select>
+<div class="two"><div><label for="correnteLimiar">Limiar de atividade (A)</label><input id="correnteLimiar" type="number" min="0.1" max="200" step="0.1" value="1"></div>
+<div><label for="scale">Escala visual (A)</label><input id="scale" type="number" min="1" max="240" step="1" value="32"></div></div>
+<p id="correnteResumo" class="helper">Aguardando configuração da ESP32.</p>
+<div class="actions"><button id="correnteAplicar" class="primary">Aplicar medição</button><button id="correnteCalibrar" disabled>Calibrar SEM corrente</button></div>
+<p class="helper">Calibre com corrente zero após cada reinício. Modo e limiar são salvos na ESP; a escala só altera este gráfico.</p>
+<dl><dt>Tensão no GPIO4</dt><dd id="mv">—</dd><dt>Zero calibrado</dt><dd id="zero">—</dd><dt>Residual sem carga</dt><dd id="noise">—</dd><dt>Taxa de amostragem</dt><dd id="hz">—</dd></dl>
+<p id="correnteMensagem" class="statusline" role="status"></p>
+<div class="notice">Consumo elétrico não confirma a carga da bateria nem informa seu percentual.</div></aside></div>
+<section class="mini"><div class="card"><small>MÉDIA / DC</small><strong id="dc">—</strong></div><div class="card"><small>AC RMS</small><strong id="ac">—</strong></div><div class="card"><small>RMS TOTAL</small><strong id="total">—</strong></div></section>
+<section class="card chart"><h2>Corrente ao longo do tempo</h2><canvas id="chart" role="img" aria-label="Gráfico das últimas 120 leituras recebidas"></canvas><small>Até 120 janelas distintas recebidas por este navegador. Não é a forma de onda instantânea.</small></section>
+<section class="card section" id="cameraSection"><div class="section-head"><h2>Câmera e região da vaga</h2><span class="badge" id="cameraBadge">Aguardando imagem</span></div>
+<div class="camera-layout"><div><canvas id="view" width="640" height="480" aria-label="Imagem da câmera; arraste para selecionar a vaga"></canvas><p id="msg" class="statusline" role="status"></p></div>
+<aside><p>Arraste sobre a imagem para delimitar a vaga inteira. Salve antes de coletar.</p>
+<div class="actions"><button id="refresh">Atualizar foto</button><button id="save" class="primary">Salvar região</button></div>
+<p><a href="/sample.pgm">Baixar entrada da CNN (PGM)</a></p>
+<p class="helper">Mantenha o enquadramento e a região usados no treinamento. Não altere a seleção durante uma sessão de coleta.</p>
+<details><summary>Detalhes da região</summary><p id="roi" class="data"></p><p class="helper">Largura original mínima: 96 pixels. Saída com largura 96 e altura proporcional de 32 a 192, sem deformação.</p></details>
+<div class="notice">A pontuação da rede não é garantia de acerto. Sem modelo habilitado, a resposta permanece inconclusiva.</div></aside></div></section>
+<section class="card section" id="coletaSection"><h2>Coleta automática</h2>
+<p class="muted">O coletor no computador salva as imagens. Mantenha-o ligado, sem suspensão e na mesma rede. Fechar este painel não interrompe a coleta.</p>
+<div class="two"><div><label for="intervalo">Intervalo entre coletas (segundos)</label><input id="intervalo" type="number" min="30" max="86400" value="240"></div>
+<div class="actions col-actions"><button id="coletaOn" class="primary">Habilitar / aplicar</button><button id="coletaOff">Desabilitar coleta</button></div></div>
+<p id="coletaInfo" class="statusline" role="status">Consultando coletor…</p></section>
+<details class="card section"><summary>Diagnóstico do sistema</summary><pre id="status">Aguardando dados.</pre></details>
+<footer>Painel hospedado na ESP32 · Os avisos e fotos são enviados ao Telegram quando configurado.<br>A animação representa consumo confirmado no circuito, não o estado da bateria.</footer>
+</main><script>
+
 const token='%TOKEN_HTML%',c=document.getElementById('view'),ctx=c.getContext('2d');let image=null,start=null,roi={x:0,y:0,w:1,h:1},editando=false;
 function desenhar(){if(!image)return;ctx.drawImage(image,0,0);ctx.strokeStyle='#00e5ff';ctx.lineWidth=3;ctx.strokeRect(roi.x*c.width,roi.y*c.height,roi.w*c.width,roi.h*c.height);const rw=Math.min(c.width,Math.floor((roi.x+roi.w)*c.width))-Math.floor(roi.x*c.width),rh=Math.min(c.height,Math.floor((roi.y+roi.h)*c.height))-Math.floor(roi.y*c.height),ah=rw?Math.floor((rh*96+Math.floor(rw/2))/rw):0;document.getElementById('roi').textContent=JSON.stringify(roi)+' | Recorte aproximado: '+rw+' × '+rh+' → 96 × '+ah+((rw<96||ah<32||ah>192)?' — fora dos limites':' — proporcional (dimensões finais confirmadas após salvar/capturar)')}
 function ponto(e){const b=c.getBoundingClientRect();return{x:Math.min(1,Math.max(0,(e.clientX-b.left)/b.width)),y:Math.min(1,Math.max(0,(e.clientY-b.top)/b.height))}}
 c.onpointerdown=e=>{start=ponto(e);editando=true;c.setPointerCapture(e.pointerId)};
-c.onpointermove=e=>{if(!start)return;let p=ponto(e);roi={x:Math.min(p.x,start.x),y:Math.min(p.y,start.y),w:Math.abs(p.x-start.x),h:Math.abs(p.y-start.y)};desenhar()};c.onpointerup=()=>{start=null};
+c.onpointermove=e=>{if(!start)return;let p=ponto(e);roi={x:Math.min(p.x,start.x),y:Math.min(p.y,start.y),w:Math.abs(p.x-start.x),h:Math.abs(p.y-start.y)};desenhar()};c.onpointerup=()=>{start=null};c.onpointercancel=()=>{start=null};
 let carregandoFoto=false;
 async function foto(){if(carregandoFoto)return;carregandoFoto=true;const botao=document.getElementById('refresh'),msg=document.getElementById('msg'),controle=new AbortController();botao.disabled=true;msg.textContent='Carregando foto...';let url=null;const prazo=setTimeout(()=>controle.abort(),15000);try{const r=await fetch('/frame.jpg',{cache:'no-store',signal:controle.signal});if(!r.ok)throw Error(await r.text());if(!(r.headers.get('Content-Type')||'').includes('image/jpeg'))throw Error('Resposta não é JPEG');url=URL.createObjectURL(await r.blob());const im=new Image();im.src=url;await im.decode();image=im;c.width=im.naturalWidth;c.height=im.naturalHeight;desenhar();msg.textContent='Foto atualizada.'}catch(e){msg.textContent='Foto não atualizada: '+(e.name==='AbortError'?'tempo de espera excedido':e.message)+(image?' — mantendo a foto anterior.':'')}finally{clearTimeout(prazo);if(url)URL.revokeObjectURL(url);carregandoFoto=false;botao.disabled=false}}
 document.getElementById('save').onclick=async()=>{try{const r=await fetch('/api/roi',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams(roi)});document.getElementById('msg').textContent=await r.text();if(r.ok)editando=false}catch(e){document.getElementById('msg').textContent=e.message}};
@@ -670,11 +739,91 @@ let correnteInicializada=false;
 async function comandoCorrente(caminho,body){try{const r=await fetch(caminho,{method:'POST',headers:{'X-Vaga-Token':token},body});document.getElementById('correnteMensagem').textContent=await r.text()}catch(e){document.getElementById('correnteMensagem').textContent=e.message}}
 document.getElementById('correnteAplicar').onclick=()=>comandoCorrente('/api/corrente/config',new URLSearchParams({modo:document.getElementById('correnteModo').value,limiar:document.getElementById('correnteLimiar').value}));
 document.getElementById('correnteCalibrar').onclick=()=>{if(confirm('Confirma que o circuito está SEM corrente?'))comandoCorrente('/api/corrente/calibrar',new URLSearchParams())};
-function mostrarCorrente(l){if(!l)return;if(!correnteInicializada){document.getElementById('correnteModo').value=l.modo;document.getElementById('correnteLimiar').value=l.limiar_a;correnteInicializada=true}
-document.getElementById('correnteResumo').textContent=l.estado+' | '+l.motivo+' | AC '+l.ac_a.toFixed(2)+' A | DC '+l.dc_a.toFixed(2)+' A | '+l.hz.toFixed(0)+' amostras/s | limiar efetivo '+l.limiar_efetivo_a.toFixed(2)+' A';
-document.getElementById('correnteCalibrar').disabled=l.calibrando;}
-async function status(){try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error('Painel indisponível');const s=await r.json();mostrarCorrente(s.corrente);document.getElementById('status').textContent=JSON.stringify(s,null,2);if(!editando){roi=s.roi;desenhar()}}catch(e){document.getElementById('status').textContent=e.message}finally{setTimeout(status,2000)}}
-status();foto();</script></html>)HTML";
+const el=id=>document.getElementById(id);
+let historicoCorrente=[],ultimaJanela=null,ultimoModo=null,ultimaResposta=0,ultimoSensor=null;
+function desenharGrafico(){
+  const canvas=el('chart'),d=window.devicePixelRatio||1,w=canvas.clientWidth,h=210;
+  canvas.width=Math.max(1,w*d);canvas.height=h*d;const g=canvas.getContext('2d');
+  g.scale(d,d);g.clearRect(0,0,w,h);
+  const valores=historicoCorrente.map(p=>p.valor),lo=Math.min(0,...valores),hi=Math.max(1,...valores),span=hi-lo||1;
+  const y=v=>h-28-(v-lo)/span*(h-52);g.font='12px system-ui';g.fillStyle='#9eafc2';
+  g.fillText(hi.toFixed(2)+' A',4,14);g.fillText(lo.toFixed(2)+' A',4,h-4);
+  g.strokeStyle='#30465a';g.beginPath();g.moveTo(0,y(0));g.lineTo(w,y(0));g.stroke();
+  if(valores.length<2)return;
+  g.strokeStyle='#5be6b0';g.lineWidth=2;g.beginPath();
+  const inicio=historicoCorrente[0].tempo,intervalo=historicoCorrente.at(-1).tempo-inicio||1;
+  historicoCorrente.forEach((p,i)=>{const x=8+(p.tempo-inicio)/intervalo*(w-16);i?g.lineTo(x,y(p.valor)):g.moveTo(x,y(p.valor))});g.stroke();
+}
+function limparCorrente(titulo,detalhe){
+  el('hero').classList.remove('active');el('badgeText').textContent='SEM LEITURA VÁLIDA';
+  el('state').textContent=titulo;el('stateDetail').textContent=detalhe;
+  el('current').textContent='—';el('bar').style.width='0%';
+  for(const k of ['dc','ac','total'])el(k).textContent='—';
+  el('consumoEstado').textContent=titulo;el('consumoDetalhe').textContent=detalhe;
+  historicoCorrente=[];ultimaJanela=null;desenharGrafico();
+}
+function motivoSensor(l){
+  const motivos={calibre_sem_corrente:'Calibre sem corrente para iniciar.',calibrando_sem_corrente:'Mantenha corrente zero por pelo menos cinco segundos.',amostragem_irregular:'Amostragem irregular; consulte o diagnóstico.',sinal_fora_faixa:'Sinal fora da faixa de medição.',leitura_antiga:'Aguardando leitura recente.',falha_tarefa:'Aquisição indisponível.',calibracao_rejeitada_tensao_ou_amostragem:'Calibração rejeitada; confira tensão e amostragem.',confirmando_janelas:'Aguardando três janelas de confirmação.',medicao_disponivel:'Medição disponível.'};
+  return motivos[l.motivo]||l.motivo||'Aguardando medição.';
+}
+function mostrarCorrente(l){
+  if(!l){limparCorrente('Sem dados','Aguardando sensor.');return}
+  ultimoSensor=l;
+  if(!correnteInicializada){el('correnteModo').value=l.modo;el('correnteLimiar').value=l.limiar_a;correnteInicializada=true}
+  el('correnteResumo').textContent='Em uso: '+(l.modo==='ac'?'AC RMS':'DC')+' · limiar efetivo '+l.limiar_efetivo_a.toFixed(2)+' A'+(l.modo==='ac'?' (considera o residual da calibração).':'.');
+  el('correnteCalibrar').disabled=l.calibrando;
+  el('mv').textContent=l.mv.toFixed(1)+' mV';el('zero').textContent=l.zero_mv.toFixed(1)+' mV';
+  el('noise').textContent=l.ruido_a.toFixed(2)+' A RMS';el('hz').textContent=l.hz.toFixed(0)+' Hz';
+  el('readingLabel').textContent=l.modo==='ac'?'CORRENTE AC EFICAZ':'CORRENTE MÉDIA / DC';
+  if(!l.valida||l.idade_ms>=4000){limparCorrente(l.calibrando?'Calibrando':'Inconclusivo',motivoSensor(l));return}
+  const ativo=l.estado==='consumo_detectado',valor=l.modo==='ac'?l.ac_a:l.dc_a;
+  el('hero').classList.toggle('active',ativo);
+  el('badgeText').textContent=ativo?'CONSUMO CONFIRMADO':'MONITORANDO';
+  const titulo=ativo?'Consumo detectado':l.estado==='abaixo_do_limiar'?'Abaixo do limiar':'Confirmando leitura';
+  el('state').textContent=titulo;el('consumoEstado').textContent=titulo;
+  el('stateDetail').textContent=ativo?'Atividade confirmada pela ESP32 em três janelas de medição.':motivoSensor(l);
+  el('consumoDetalhe').textContent=(l.modo==='ac'?'AC RMS: ':'DC: ')+valor.toFixed(2)+' A';
+  el('current').textContent=valor.toFixed(2);
+  const escala=Math.min(240,Math.max(1,Number(el('scale').value)||32));
+  el('bar').style.width=Math.min(100,Math.abs(valor)/escala*100)+'%';
+  el('scaleText').textContent='Escala visual de 0 a '+escala+' A — não representa carga da bateria.';
+  for(const k of ['dc','ac','total'])el(k).textContent=l[k+'_a'].toFixed(2)+' A';
+  if(ultimoModo!==l.modo){historicoCorrente=[];ultimaJanela=null;ultimoModo=l.modo}
+  if(ultimaJanela!==l.sequencia){
+    ultimaJanela=l.sequencia;historicoCorrente.push({valor,tempo:Date.now()});
+    if(historicoCorrente.length>120)historicoCorrente.shift();desenharGrafico();
+  }
+}
+function mostrarResumo(s){
+  el('vagaEstado').textContent=({livre:'Livre',ocupada:'Ocupada',inconclusiva:'Inconclusiva'})[s.state]||'Inconclusiva';
+  el('vagaDetalhe').textContent=s.model_ready?'Pontuação de ocupação: '+(s.p_occupied*100).toFixed(1)+'% · quadro '+s.frame:'Modelo não habilitado.';
+  el('cameraBadge').textContent=s.age_ms>30000?'Imagem antiga':'Quadro '+s.frame+' · '+s.width+' × '+s.height;
+  el('telegramEstado').textContent=s.telegram_pendente?'Enviando / aguardando':s.telegram==='desabilitado'?'Desabilitado':s.telegram==='entrega_confirmada'?'Entrega confirmada':'Monitorando';
+  el('telegramDetalhe').textContent=s.telegram_ok+' entregas · '+s.telegram_erros+' erros · '+s.telegram;
+}
+function semComunicacao(mensagem){
+  ultimoSensor=null;limparCorrente('Sem dados recentes','Confira a conexão com a ESP32.');
+  el('connection').textContent=mensagem;el('correnteCalibrar').disabled=true;
+  for(const k of ['vagaEstado','telegramEstado'])el(k).textContent='Sem atualização';
+  el('vagaDetalhe').textContent='Aguardando comunicação com a ESP32.';
+  el('telegramDetalhe').textContent='O painel não consegue confirmar o estado atual.';
+  el('cameraBadge').textContent='Sem atualização · foto anterior';
+}
+async function status(){
+  const controle=new AbortController(),prazo=setTimeout(()=>controle.abort(),5000);
+  try{
+    const r=await fetch('/api/status',{cache:'no-store',signal:controle.signal});
+    if(!r.ok)throw Error('Painel indisponível (HTTP '+r.status+')');
+    const s=await r.json();mostrarCorrente(s.corrente);mostrarResumo(s);
+    ultimaResposta=Date.now();el('connection').textContent='Conectado à ESP32 · '+location.host+' · atualizado às '+new Date().toLocaleTimeString();
+    el('status').textContent=JSON.stringify(s,null,2);if(!editando){roi=s.roi;desenhar()}
+  }catch(e){semComunicacao(e.name==='AbortError'?'Tempo de resposta excedido.':e.message);el('status').textContent=e.message}
+  finally{clearTimeout(prazo);setTimeout(status,2000)}
+}
+setInterval(()=>{if(ultimaResposta&&Date.now()-ultimaResposta>6500)semComunicacao('Sem resposta recente da ESP32.')},1000);
+el('scale').addEventListener('change',()=>{if(ultimoSensor)mostrarCorrente(ultimoSensor)});
+window.addEventListener('resize',desenharGrafico);desenharGrafico();
+status();foto();</script></body></html>)HTML";
 
 // Transporte ONVIF/Digest reutilizado da versao validada do projeto.
 void controlarColeta() {

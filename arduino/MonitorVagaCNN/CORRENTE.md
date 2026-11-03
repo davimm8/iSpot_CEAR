@@ -64,8 +64,11 @@ sem corrente só a partir da média da tensão.
   permanece inconclusivo. Repetir a mesma leitura no painel não conta como janela.
 - Não cria outro servidor nem outra rede Wi-Fi. Configuração Wi-Fi e autenticação
   são as do firmware principal, não as do sketch autônomo.
-  A animação, gráfico e LED de GPIO2 daquele painel não foram incorporados;
-  leituras, modo, limiar e calibração estão no painel principal.
+  O painel reaproveita o tema escuro, ilustração animada e gráfico do original,
+  junto das seções de câmera e coleta. A animação acompanha a decisão da ESP;
+  o gráfico guarda até 120 janelas distintas recebidas pelo navegador e é
+  limpo ao perder a comunicação. Não mantém um histórico na ESP.
+  O LED de GPIO2 do sketch original não foi incorporado.
 
 ## Telegram
 
