@@ -7,6 +7,10 @@ de treinamento e teste do [guia completo](../../treinamento_vaga/GUIA.md).
 
 ## Escopo
 
+- Histórico persistente de 90 dias e exportação CSV por período:
+  [capacidade, recuperação e interpretação das durações](HISTORICO.md).
+  Não armazena fotografias nem classificações inconclusivas.
+
 - Região bloqueada por padrão: abra Configurações avançadas da região, digite
   ALTERAR para desbloquear, selecione e confirme ao salvar. Cancelar ou fechar
   essa seção restaura a região salva. A API também exige a confirmação explícita.

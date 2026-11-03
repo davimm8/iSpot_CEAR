@@ -47,10 +47,10 @@ int main(){
 
     def test_painel_preserva_foto_e_evita_requisicoes_duplicadas(self):
         source=SOURCE.read_text(encoding='utf-8')
-        photo=source.split('let carregandoFoto=false;',1)[1].split("document.getElementById('save')",1)[0]
+        photo=source.split('let carregandoFoto=false;',1)[1].split('function bloquearRoi()',1)[0]
         js=r'''
 const assert=require('node:assert/strict'),vm=require('node:vm');
-const elements={refresh:{disabled:false},msg:{textContent:''}};
+const elements={refresh:{disabled:false},manual:{disabled:true},msg:{textContent:''}};
 let failDecode=false,calls=0,draws=0,resolveFetch;
 const oldImage={old:true};
 const sandbox={image:oldImage,c:{width:640,height:480},

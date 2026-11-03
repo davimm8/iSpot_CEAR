@@ -6,6 +6,9 @@
 
 #include <WebServer.h>
 #include <Preferences.h>
+#include <LittleFS.h>
+#include <esp_partition.h>
+#include <algorithm>
 #include <JPEGDEC.h>
 #include <esp_http_client.h>
 #include <esp_heap_caps.h>
@@ -240,7 +243,62 @@ std::atomic<const char *> tgEtapa{"desabilitado"};
 bool tgPronto=false;
 struct RespostaTelegram { char dados[4096]={};size_t usados=0;bool overflow=false;uint32_t inicio=0; };
 
+// Historico: calendario UTC-3, 90 dias incluindo hoje, sem fotografias.
+constexpr uint32_t HIST_DIAS=90,HIST_CONTINUIDADE_S=300;
+constexpr size_t HIST_LIMITE_BYTES=1280*1024,HIST_RESERVA_FS=128*1024;
+constexpr unsigned HIST_EXPORT_ARQUIVOS=512,HIST_EXPORT_REGISTROS=96;
+enum : uint8_t { HIST_BOOT=1,HIST_ESTADO=2,HIST_CONTINUIDADE=3,HIST_RELOGIO=4,
+    HIST_CONFIG=5,HIST_PERDA=6,HIST_FIM=7,HIST_DIA=8 };
+struct RegistroHistorico {
+    uint32_t seq=0,utc=0,boot=0,segundos=0,detalhe=0,contexto=0;
+    uint8_t tipo=0,ocupacao=0,consumo=0,flags=0;
+    uint32_t crc=0;
+};
+static_assert(sizeof(RegistroHistorico)==32,"Registro historico deve ter 32 bytes");
+// Estados: 0=campo ausente, 1=livre/abaixo limiar, 2=ocupada/consumo.
+// Flags: 1=ocupacao valida, 2=consumo valido, 4=UTC disponivel, 8=modo AC.
+struct ArquivoHistorico { char nome[56]={};uint32_t bytes=0; };
+struct ExportacaoHistorico {
+    ArquivoHistorico *arquivos=nullptr;
+    unsigned quantidade=0;
+    uint32_t ativoEm=0;
+    uint32_t ultimaSeq=0;
+    char token[17]={};
+} histExport;
+QueueHandle_t filaHistorico=nullptr;
+SemaphoreHandle_t mutexHistorico=nullptr;
+std::atomic<bool> histPronto{false};
+std::atomic<uint32_t> histBytes{0},histLimite{0},histTotalFS{0},histUsadoFS{0},
+    histPerdas{0},histCorrompidos{0},histRegistros{0},histFalhas{0};
+std::atomic<const char*> histEtapa{"inicializando"};
+uint32_t histBoot=0,histSequencia=0,histUltimaSeqAnterior=0;
+// Somente a tarefa do historico altera sequencia/arquivos; rotas usam mutex.
+String histArquivoAtual;
+int32_t histDiaAtual=0;
+
 // 3. DECLARACOES DAS FUNCOES
+
+uint32_t crcHistorico(const RegistroHistorico &r);
+uint32_t utcHistorico();
+bool registroHistoricoValido(const RegistroHistorico &r);
+int32_t diaHistorico(uint32_t utc);
+bool dataHistorico(const char *s,int32_t &dia);
+void nomeDiaHistorico(int32_t dia,char *saida,size_t n);
+bool periodoHistorico(int32_t inicio,int32_t fim,int32_t hoje);
+bool nomeArquivoHistorico(const char *nome,int32_t &dia,bool &semData);
+bool montarHistorico();
+void atualizarEspacoHistorico();
+void examinarHistorico();
+void limparHistorico(int32_t hoje);
+bool gravarHistorico(RegistroHistorico r);
+void tarefaHistorico(void *);
+void iniciarHistorico();
+bool enfileirarHistorico(RegistroHistorico r);
+void atualizarHistorico();
+void statusHistorico(cJSON *j);
+void iniciarExportacaoHistorico();
+void paginaExportacaoHistorico();
+
 void iniciarSensorCorrente();
 void tarefaSensorCorrente(void *);
 LeituraCorrente copiarCorrente();
@@ -338,6 +396,7 @@ void setup() {
     }
     iniciarSensorCorrente();
     iniciarTelegramCNN();
+    iniciarHistorico();
     pronto=true;
 }
 
@@ -350,6 +409,7 @@ void loop() {
         agendarCaptura(agora);
         atualizarCorrente(millis());
         atualizarTelegramCNN(millis());
+        atualizarHistorico();
     }
     informarSerial(agora);
     // Cede uma fatia ao escalonador; nao determina o intervalo de captura.
@@ -574,6 +634,7 @@ void servirStatus() {
     cJSON_AddNumberToObject(j,"width",s.largura);cJSON_AddNumberToObject(j,"height",s.altura);
     cJSON_AddNumberToObject(j,"sample_width",96);cJSON_AddNumberToObject(j,"sample_height",s.alturaAmostra);
     adicionarCorrenteJSON(j);
+    statusHistorico(j);
     cJSON_AddStringToObject(j,"telegram_formato",telegramFormatoTeste?"teste":"padrao");
     cJSON_AddStringToObject(j,"telegram",tgEtapa.load());
     cJSON_AddNumberToObject(j,"telegram_ok",tgOk.load());
@@ -626,6 +687,15 @@ void configurarPainel() {
     const char *headers[]={"X-Vaga-Token"};servidor.collectHeaders(headers,1);
     servidor.on("/",HTTP_GET,[]{if(autorizar()){String page=FPSTR(HTML);page.replace("%TOKEN_HTML%",tokenPainel);servidor.send(200,"text/html; charset=utf-8",page);}});
     servidor.on("/api/status",HTTP_GET,servirStatus);
+    servidor.on("/api/historico/exportar",HTTP_POST,iniciarExportacaoHistorico);
+    servidor.on("/api/historico/pagina",HTTP_GET,paginaExportacaoHistorico);
+    servidor.on("/api/historico/encerrar",HTTP_POST,[]{
+        if(!autorizar(true))return;
+        if(servidor.arg("sessao")==histExport.token){
+            free(histExport.arquivos);histExport=ExportacaoHistorico{};
+        }
+        servidor.send(200,"text/plain","OK");
+    });
     servidor.on("/api/telegram/formato",HTTP_POST,[]{
         if(!autorizar(true))return;
         String formato=servidor.arg("formato");
@@ -752,6 +822,15 @@ summary{cursor:pointer;font-weight:600}.statusline{overflow-wrap:anywhere}
 <select id="telegramFormato"><option value="padrao">Padrão · foto, estado, horário e consumo</option><option value="teste">Teste · diagnóstico completo</option></select>
 <p class="helper">Padrão não envia vagas inconclusivas. Teste inclui motivo, quadro, pontuação, modelo e região. A escolha fica salva após reiniciar.</p>
 <button id="telegramAplicar">Salvar formato</button><p id="telegramMensagem" role="status"></p></section>
+<section class="card section" id="historicoSection"><h2>Histórico · últimos 90 dias</h2>
+<p class="muted">Mudanças conclusivas de ocupação e consumo, continuidade e interrupções. Sem fotografias. Datas no fuso UTC−3.</p>
+<p id="historicoInfo" role="status">Aguardando armazenamento.</p>
+<div class="two"><div><label for="historicoInicio">Data inicial</label><input id="historicoInicio" type="date"></div>
+<div><label for="historicoFim">Data final (incluída)</label><input id="historicoFim" type="date"></div></div>
+<div class="actions col-actions"><button id="historicoExportar" disabled>Exportar CSV</button><button id="historicoCancelar" disabled>Cancelar exportação</button></div>
+<p id="historicoMensagem" role="status"></p>
+<p class="helper">Hoje e os 89 dias anteriores. Dias expirados são apagados automaticamente. Se faltar espaço antes disso, o sistema sinaliza a perda de registros sem apagar dias ainda válidos. Exportar não apaga o histórico.</p>
+</section>
 <details class="card section"><summary>Diagnóstico do sistema</summary><pre id="status">Aguardando dados.</pre></details>
 <footer>Painel hospedado na ESP32 · Os avisos e fotos são enviados ao Telegram quando configurado.<br>A animação representa consumo confirmado no circuito, não o estado da bateria.</footer>
 </main><script>
@@ -861,6 +940,7 @@ function mostrarCorrente(l){
   }
 }
 function mostrarResumo(s){
+  mostrarHistorico(s.historico);
   if(!formatoInicializado&&s.telegram_formato){el('telegramFormato').value=s.telegram_formato;formatoInicializado=true}
   el('vagaEstado').textContent=({livre:'Livre',ocupada:'Ocupada',inconclusiva:'Inconclusiva'})[s.state]||'Inconclusiva';
   el('vagaDetalhe').textContent=s.model_ready?'Pontuação de ocupação: '+(s.p_occupied*100).toFixed(1)+'% · quadro '+s.frame:'Modelo não habilitado.';
@@ -890,6 +970,62 @@ async function status(){
 setInterval(()=>{if(ultimaResposta&&Date.now()-ultimaResposta>6500)semComunicacao('Sem resposta recente da ESP32.')},1000);
 el('scale').addEventListener('change',()=>{if(ultimoSensor)mostrarCorrente(ultimoSensor)});
 window.addEventListener('resize',desenharGrafico);desenharGrafico();
+let historicoConfigurado=false,historicoExportando=false,historicoCancelar=false;
+function mostrarHistorico(h){
+  if(!h)return;
+  const info=el('historicoInfo');
+  info.textContent=h.etapa+' · '+h.registros+' registros · '+(h.bytes/1024).toFixed(0)+' / '+(h.limite_bytes/1024).toFixed(0)+' KiB · perdas neste boot: '+h.perdidos_boot+' · registros corrompidos: '+h.corrompidos;
+  info.style.color=(h.perdidos_boot||h.corrompidos||h.falhas_boot||h.etapa.includes('cheio'))?'#ffd68b':'';
+  if(h.inicio&&h.fim){
+    for(const id of ['historicoInicio','historicoFim']){el(id).min=h.inicio;el(id).max=h.fim}
+    if(!historicoConfigurado){el('historicoInicio').value=h.inicio;el('historicoFim').value=h.fim;historicoConfigurado=true}
+  }
+  el('historicoExportar').disabled=historicoExportando||!h.pronto||!h.fim;
+}
+async function requisicaoHistorico(url,opcoes={}){
+  const controle=new AbortController(),prazo=setTimeout(()=>controle.abort(),12000);
+  try{
+    const r=await fetch(url,{cache:'no-store',...opcoes,signal:controle.signal});
+    if(!r.ok)throw Error(await r.text()||'HTTP '+r.status);
+    // Consome o corpo sob o mesmo prazo da requisicao.
+    return {texto:await r.text(),proximo:r.headers.get('X-Historico-Proximo'),fim:r.headers.get('X-Historico-Fim')};
+  }finally{clearTimeout(prazo)}
+}
+el('historicoCancelar').onclick=()=>{historicoCancelar=true;el('historicoMensagem').textContent='Cancelando após a página atual…'};
+el('historicoExportar').onclick=async()=>{
+  if(historicoExportando)return;
+  const inicio=el('historicoInicio').value,fim=el('historicoFim').value;
+  if(!inicio||!fim||inicio>fim||inicio<el('historicoInicio').min||fim>el('historicoFim').max){el('historicoMensagem').textContent='Escolha um período válido dentro dos últimos 90 dias.';return}
+  historicoExportando=true;historicoCancelar=false;el('historicoExportar').disabled=true;el('historicoCancelar').disabled=false;
+  let sessao='',pos='0:0',paginas=0;const partes=[];
+  try{
+    el('historicoMensagem').textContent='Preparando exportação…';
+    const inicial=await requisicaoHistorico('/api/historico/exportar',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams({inicio,fim})});
+    sessao=JSON.parse(inicial.texto).token;
+    while(!historicoCancelar){
+      let resposta;
+      for(let tentativa=0;tentativa<3;++tentativa){
+        try{resposta=await requisicaoHistorico('/api/historico/pagina?'+new URLSearchParams({sessao,pos}));break}
+        catch(e){if(tentativa===2)throw e;await new Promise(r=>setTimeout(r,750))}
+      }
+      partes.push(resposta.texto);++paginas;
+      el('historicoMensagem').textContent='Recebidas '+paginas+' páginas. Não feche esta aba.';
+      if(resposta.fim==='1')break;
+      if(!resposta.proximo||resposta.proximo===pos)throw Error('Resposta de paginação inválida.');
+      pos=resposta.proximo;
+      await new Promise(r=>setTimeout(r,40));
+    }
+    if(historicoCancelar){el('historicoMensagem').textContent='Exportação cancelada; nenhum arquivo parcial foi baixado.';return}
+    const url=URL.createObjectURL(new Blob(['\ufeff',...partes],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');
+    a.href=url;a.download='historico_'+inicio+'_a_'+fim+'.csv';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+    el('historicoMensagem').textContent='CSV solicitado ao navegador. Confira os downloads. O histórico permanece na ESP.';
+  }catch(e){el('historicoMensagem').textContent='Exportação não concluída: '+e.message}
+  finally{
+    if(sessao)try{await requisicaoHistorico('/api/historico/encerrar',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams({sessao})})}catch(e){}
+    historicoExportando=false;el('historicoCancelar').disabled=true;el('historicoExportar').disabled=false;
+  }
+};
+
 status();foto();</script></body></html>)HTML";
 
 // Transporte ONVIF/Digest reutilizado da versao validada do projeto.
@@ -1808,4 +1944,386 @@ void anexarCorrenteTelegram(AvisoTelegram &a,uint32_t agora) {
         snprintf(a.texto+n,sizeof(a.texto)-n,"\nCircuito: %s\nCorrente %s: %.2f A; janela de %u ms atras.\nMedicao eletrica proxima ao aviso, nao sincronizada com a foto.",
             nomeConsumo(a.consumo),correnteModoAC?"AC RMS":"DC",correnteModoAC?l.ac:l.dc,agora-l.instante);
     else snprintf(a.texto+n,sizeof(a.texto)-n,"\nCircuito: inconclusivo (%s).",motivoCorrente(l,agora));
+}
+
+// Historico persistente e exportacao paginada.
+// HIST_CORE_BEGIN: formato e calendario testados no computador.
+uint32_t utcHistorico(){
+    time_t t=time(nullptr);
+    return t>=1704067200 && int64_t(t)<=4102444799LL?uint32_t(t):0;
+}
+uint32_t crcHistorico(const RegistroHistorico &r) {
+    uint32_t crc=0xffffffffu;
+    auto p=(const uint8_t*)&r;
+    for(size_t i=0;i<offsetof(RegistroHistorico,crc);++i){
+        crc^=p[i];for(int j=0;j<8;++j)crc=(crc>>1)^(0xedb88320u&-(crc&1));
+    }
+    return ~crc;
+}
+bool registroHistoricoValido(const RegistroHistorico &r){
+    return r.seq && r.tipo>=HIST_BOOT && r.tipo<=HIST_DIA &&
+        r.ocupacao<=2 && r.consumo<=2 && r.crc==crcHistorico(r);
+}
+int32_t diaHistorico(uint32_t utc){return (int64_t(utc)-10800)/86400;}
+bool dataHistorico(const char *s,int32_t &dia) {
+    if(strlen(s)!=10||s[4]!='-'||s[7]!='-')return false;
+    for(int i=0;i<10;++i)if(i!=4&&i!=7&&(s[i]<'0'||s[i]>'9'))return false;
+    int y=atoi(s),m=atoi(s+5),d=atoi(s+8);
+    if(y<2024||y>2100||m<1||m>12||d<1||d>31)return false;
+    struct tm t{};t.tm_year=y-1900;t.tm_mon=m-1;t.tm_mday=d;
+    time_t epoch=mktime(&t);struct tm v;gmtime_r(&epoch,&v);
+    if(v.tm_year!=y-1900||v.tm_mon!=m-1||v.tm_mday!=d)return false;
+    dia=epoch/86400;return true;
+}
+void nomeDiaHistorico(int32_t dia,char *saida,size_t n) {
+    time_t t=int64_t(dia)*86400;struct tm v;gmtime_r(&t,&v);
+    strftime(saida,n,"%Y-%m-%d",&v);
+}
+bool periodoHistorico(int32_t inicio,int32_t fim,int32_t hoje){
+    return inicio<=fim && inicio>=hoje-int32_t(HIST_DIAS)+1 && fim<=hoje;
+}
+// HIST_CORE_END
+bool nomeArquivoHistorico(const char *nome,int32_t &dia,bool &semData) {
+    const char *base=strrchr(nome,'/');base=base?base+1:nome;
+    size_t n=strlen(base);
+    semData=n==13&&base[0]=='u'&&!strcmp(base+9,".bin");
+    if(semData){for(int i=1;i<9;++i)if(!isxdigit(base[i]))return false;dia=0;return true;}
+    if(n<14||strcmp(base+n-4,".bin"))return false;
+    char data[11];memcpy(data,base,10);data[10]=0;
+    if(!dataHistorico(data,dia))return false;
+    if(n==14)return true;
+    if(base[10]!='-')return false;
+    for(size_t i=11;i<n-4;++i)if(!isalnum(base[i]))return false;
+    return true;
+}
+bool montarHistorico() {
+    if(LittleFS.begin(false,"/historico_fs",6,"spiffs"))return true;
+    // Nunca formata uma particao que ja contem dados desconhecidos.
+    auto p=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_ANY,"spiffs");
+    if(!p){histEtapa="particao_ausente";return false;}
+    uint8_t bloco[512];
+    for(size_t off=0;off<p->size;off+=sizeof(bloco)){
+        size_t n=std::min(sizeof(bloco),size_t(p->size-off));
+        if(esp_partition_read(p,off,bloco,n)!=ESP_OK){histEtapa="falha_leitura_particao";return false;}
+        for(size_t i=0;i<n;++i)if(bloco[i]!=0xff){
+            histEtapa="particao_existente_nao_montada";return false;
+        }
+        if(!(off%4096))vTaskDelay(1);
+    }
+    // Inicializacao autorizada somente se toda a particao estava apagada.
+    if(!LittleFS.begin(true,"/historico_fs",6,"spiffs")){histEtapa="falha_formatacao";return false;}
+    return true;
+}
+void atualizarEspacoHistorico(){
+    histTotalFS=LittleFS.totalBytes();histUsadoFS=LittleFS.usedBytes();
+    histLimite=std::min(size_t(HIST_LIMITE_BYTES),
+        histTotalFS>HIST_RESERVA_FS?size_t(histTotalFS-HIST_RESERVA_FS):size_t(0));
+}
+void examinarHistorico(){
+    histBytes=0;histRegistros=0;histSequencia=0;
+    File dir=LittleFS.open("/historico_v1");if(!dir)return;
+    File f;
+    while((f=dir.openNextFile())){
+        int32_t dia;bool semData;
+        if(f.isDirectory()||!nomeArquivoHistorico(f.name(),dia,semData)){f.close();continue;}
+        histBytes+=f.size();
+        RegistroHistorico r;
+        while(f.read((uint8_t*)&r,sizeof(r))==sizeof(r)){
+            if(registroHistoricoValido(r)){++histRegistros;if(r.seq>histSequencia)histSequencia=r.seq;}
+            else ++histCorrompidos;
+            if(!(f.position()%4096))vTaskDelay(1);
+        }
+        if(f.size()%sizeof(r))++histCorrompidos;
+        f.close();
+    }
+    dir.close();histUltimaSeqAnterior=histSequencia;atualizarEspacoHistorico();
+}
+void limparHistorico(int32_t hoje){
+    File dir=LittleFS.open("/historico_v1");if(!dir)return;
+    File f;
+    while((f=dir.openNextFile())){
+        String caminho=f.path();int32_t dia;bool semData;
+        size_t tamanho=f.size();bool arquivo=!f.isDirectory();f.close();
+        if(!arquivo||!nomeArquivoHistorico(caminho.c_str(),dia,semData))continue;
+        if(semData){
+            // Sem UTC: data abaixo serve APENAS para retencao, nunca como hora do evento.
+            char data[11];nomeDiaHistorico(hoje,data,sizeof(data));
+            const char *base=strrchr(caminho.c_str(),'/');base=base?base+1:caminho.c_str();
+            String destino=String("/historico_v1/")+data+"-"+base;
+            if(!LittleFS.exists(destino)&&!LittleFS.rename(caminho,destino))++histFalhas;
+        }else if(dia<hoje-int32_t(HIST_DIAS)+1){
+            uint32_t validos=0;RegistroHistorico r;
+            File antigo=LittleFS.open(caminho,"r");
+            if(!antigo){++histFalhas;continue;}
+            while(antigo.read((uint8_t*)&r,sizeof(r))==sizeof(r)){
+                if(registroHistoricoValido(r))++validos;
+                if(!(antigo.position()%4096))vTaskDelay(1);
+            }
+            antigo.close();
+            if(LittleFS.remove(caminho)){
+                histBytes-=tamanho;
+                histRegistros=histRegistros>validos?uint32_t(histRegistros-validos):0;
+            }else ++histFalhas;
+        }
+    }
+    dir.close();atualizarEspacoHistorico();
+}
+bool gravarHistorico(RegistroHistorico r) {
+    atualizarEspacoHistorico();
+    if(histBytes+sizeof(r)>histLimite || histUsadoFS+HIST_RESERVA_FS>=histTotalFS){
+        histEtapa="cheio_preservando_90_dias";return false;
+    }
+    if(histSequencia==UINT32_MAX){histEtapa="sequencia_esgotada";return false;}
+    String caminho;
+    if(r.utc){
+        char data[11];nomeDiaHistorico(diaHistorico(r.utc),data,sizeof(data));
+        caminho=String("/historico_v1/")+data+".bin";
+    }else{
+        char nome[56];uint32_t agora=utcHistorico();
+        if(agora>=1704067200){
+            char data[11];nomeDiaHistorico(diaHistorico(agora),data,sizeof(data));
+            snprintf(nome,sizeof(nome),"/historico_v1/%s-u%08lx.bin",data,(unsigned long)histBoot);
+        }else snprintf(nome,sizeof(nome),"/historico_v1/u%08lx.bin",(unsigned long)histBoot);
+        caminho=nome;
+    }
+    // Preserva arquivo interrompido em segmento separado; nao anexa apos cauda parcial.
+    if(caminho!=histArquivoAtual && LittleFS.exists(caminho)){
+        File f=LittleFS.open(caminho,"r");bool integra=false;
+        if(f){
+            size_t n=f.size();RegistroHistorico ultimo;
+            integra=n==0;
+            if(n>=sizeof(ultimo)&&n%sizeof(ultimo)==0){
+                f.seek(n-sizeof(ultimo));
+                integra=f.read((uint8_t*)&ultimo,sizeof(ultimo))==sizeof(ultimo)&&registroHistoricoValido(ultimo);
+            }
+            f.close();
+        }
+        if(!integra){
+            String copia=caminho.substring(0,caminho.length()-4)+"-x"+String(histBoot,HEX)+".bin";
+            // Undated cauda e mantida; nesse caso sinaliza falha em vez de apagar.
+            if(!r.utc||LittleFS.exists(copia)||!LittleFS.rename(caminho,copia)){
+                histEtapa="cauda_corrompida";return false;
+            }
+        }
+    }
+    r.seq=histSequencia+1;
+    if(r.tipo==HIST_BOOT)r.contexto=histUltimaSeqAnterior;
+    r.crc=crcHistorico(r);
+    File f=LittleFS.open(caminho,"a");
+    if(!f){histEtapa="falha_abrir_arquivo";return false;}
+    size_t antes=f.size(),n=f.write((const uint8_t*)&r,sizeof(r));f.flush();
+    size_t depois=f.size();f.close();
+    if(depois>antes)histBytes+=depois-antes;
+    if(n!=sizeof(r)||depois!=antes+sizeof(r)){
+        histArquivoAtual="";histEtapa="falha_gravacao";return false;
+    }
+    histArquivoAtual=caminho;histSequencia=r.seq;++histRegistros;
+    histEtapa="gravando";return true;
+}
+void tarefaHistorico(void *) {
+    if(!montarHistorico()){
+        CONSOLE.printf("[HISTORICO] %s\n",histEtapa.load());
+        vTaskDelete(nullptr);return;
+    }
+    if(!LittleFS.exists("/historico_v1")&&!LittleFS.mkdir("/historico_v1")){
+        histEtapa="falha_diretorio";vTaskDelete(nullptr);return;
+    }
+    examinarHistorico();histPronto=true;histEtapa="pronto";
+    CONSOLE.printf("[HISTORICO] pronto | registros=%lu | bytes=%lu | limite=%lu | retencao=90 dias UTC-3\n",
+        (unsigned long)histRegistros.load(),(unsigned long)histBytes.load(),(unsigned long)histLimite.load());
+    int32_t ultimoDia=0;uint32_t perdasRegistradas=0;
+    for(;;){
+        uint32_t utc=utcHistorico();
+        int32_t hoje=utc>=1704067200?diaHistorico(utc):0;
+        if(hoje && hoje!=ultimoDia && xSemaphoreTake(mutexHistorico,pdMS_TO_TICKS(20))==pdTRUE){
+            limparHistorico(hoje);ultimoDia=hoje;histArquivoAtual="";xSemaphoreGive(mutexHistorico);
+        }
+        RegistroHistorico r;
+        if(xQueueReceive(filaHistorico,&r,pdMS_TO_TICKS(1000))!=pdTRUE)continue;
+        if(xSemaphoreTake(mutexHistorico,pdMS_TO_TICKS(100))!=pdTRUE){++histPerdas;continue;}
+        if(r.utc&&hoje&&diaHistorico(r.utc)<hoje-int32_t(HIST_DIAS)+1){++histPerdas;xSemaphoreGive(mutexHistorico);continue;}
+        uint32_t perdas=histPerdas;
+        if(perdas>perdasRegistradas){
+            RegistroHistorico gap=r;gap.tipo=HIST_PERDA;gap.ocupacao=gap.consumo=0;gap.flags&=~3;
+            gap.detalhe=perdas-perdasRegistradas;
+            if(gravarHistorico(gap))perdasRegistradas=perdas;
+        }
+        if(!gravarHistorico(r)){++histPerdas;++histFalhas;}
+        xSemaphoreGive(mutexHistorico);
+    }
+}
+void iniciarHistorico(){
+    mutexHistorico=xSemaphoreCreateMutex();filaHistorico=xQueueCreate(64,sizeof(RegistroHistorico));
+    if(!mutexHistorico||!filaHistorico){histEtapa="sem_memoria";return;}
+    histBoot=esp_random();if(!histBoot)histBoot=1;
+    // ID persistente apenas uma escrita por boot; fallback aleatorio se NVS indisponivel.
+    if(nvsOK){
+        uint32_t n=preferencias.getUInt("hist_boot",0)+1;
+        if(n && preferencias.putUInt("hist_boot",n)==sizeof(n))histBoot=n;
+    }
+    configTime(0,0,"pool.ntp.org","time.google.com");
+    if(xTaskCreate(tarefaHistorico,"historico",6144,nullptr,1,nullptr)!=pdPASS){
+        histEtapa="falha_tarefa";return;
+    }
+    RegistroHistorico r;r.tipo=HIST_BOOT;r.boot=histBoot;
+    r.segundos=esp_timer_get_time()/1000000;r.detalhe=esp_reset_reason();
+    r.utc=utcHistorico();if(r.utc)r.flags=4;
+    if(xQueueSend(filaHistorico,&r,0)!=pdTRUE)++histPerdas;
+}
+bool enfileirarHistorico(RegistroHistorico r){
+    if(!filaHistorico||xQueueSend(filaHistorico,&r,0)!=pdTRUE){++histPerdas;return false;}
+    return true;
+}
+void atualizarHistorico() {
+    static uint32_t ultimaConsulta=0,ultimaContinuidade=0,ultimoUTC=0,ultimoSeg=0,contextoAnterior=0;
+    static int32_t ultimoDia=0;
+    static uint8_t mascaraAnterior=0,ocupacaoAnterior=0,consumoAnterior=0;
+    uint32_t seg=esp_timer_get_time()/1000000;if(seg==ultimaConsulta)return;ultimaConsulta=seg;
+    if(histExport.arquivos&&millis()-histExport.ativoEm>=300000){
+        free(histExport.arquivos);histExport=ExportacaoHistorico{};
+    }
+    if(!histPronto)return;
+    Situacao s;if(xSemaphoreTake(mutexDados,0)!=pdTRUE)return;s=situacao;xSemaphoreGive(mutexDados);
+    auto l=copiarCorrente();uint32_t agora=millis();
+    bool visual=s.amostraValida&&s.quadro&&agora-s.recebidoEm<=OBSOLETO_MS&&
+        agora-s.diferenteEm<=OBSOLETO_MS&&WiFi.status()==WL_CONNECTED;
+    RegistroHistorico r;r.boot=histBoot;r.segundos=seg;
+    uint32_t utc=utcHistorico();
+    if(utc>=1704067200){r.utc=utc;r.flags|=4;}
+    if(correnteModoAC)r.flags|=8;
+    if(visual&&s.estado!=Estado::Inconclusiva){r.flags|=1;r.ocupacao=s.estado==Estado::Livre?1:2;}
+    if(correnteValida(l,agora)&&atividadeCorrente>=0){r.flags|=2;r.consumo=atividadeCorrente?2:1;}
+    uint32_t hash=2166136261u;
+    auto somar=[&](const void *p,size_t n){auto b=(const uint8_t*)p;while(n--){hash^=*b++;hash*=16777619u;}};
+    somar(&s.roi,sizeof(s.roi));somar(modelo::ID,strlen(modelo::ID));
+    somar(CAMERA_HOST,strlen(CAMERA_HOST));somar(&correnteLimiar,sizeof(correnteLimiar));
+    somar(&correnteModoAC,sizeof(correnteModoAC));r.contexto=hash;
+    uint8_t mascara=r.flags&3;
+    if(r.utc && (!ultimoUTC || llabs(int64_t(r.utc)-ultimoUTC-int64_t(seg-ultimoSeg))>5)){
+        RegistroHistorico a=r;a.tipo=HIST_RELOGIO;a.ocupacao=a.consumo=0;a.flags&=~3;
+        a.detalhe=ultimoUTC;enfileirarHistorico(a);
+    }
+    ultimoUTC=r.utc;ultimoSeg=seg;
+    if(contextoAnterior && contextoAnterior!=hash){
+        RegistroHistorico a=r;a.tipo=HIST_CONFIG;a.ocupacao=a.consumo=0;a.flags&=~3;
+        a.detalhe=uint32_t(correnteLimiar*1000);enfileirarHistorico(a);
+    }
+    bool config=contextoAnterior!=hash;contextoAnterior=hash;
+    uint8_t encerrados=mascaraAnterior&~mascara;
+    if(config)encerrados=mascaraAnterior;
+    if(encerrados){
+        RegistroHistorico a=r;a.tipo=HIST_FIM;a.ocupacao=a.consumo=0;a.flags&=~3;
+        a.detalhe=encerrados;enfileirarHistorico(a);
+    }
+    bool mudou=config||mascara!=mascaraAnterior||r.ocupacao!=ocupacaoAnterior||r.consumo!=consumoAnterior;
+    int32_t dia=r.utc?diaHistorico(r.utc):0;
+    if(mascara && (mudou || seg-ultimaContinuidade>=HIST_CONTINUIDADE_S || dia!=ultimoDia)){
+        r.tipo=mudou?HIST_ESTADO:dia!=ultimoDia?HIST_DIA:HIST_CONTINUIDADE;
+        if(enfileirarHistorico(r))ultimaContinuidade=seg;
+    }
+    mascaraAnterior=mascara;ocupacaoAnterior=r.ocupacao;consumoAnterior=r.consumo;ultimoDia=dia;
+}
+void statusHistorico(cJSON *j){
+    cJSON *h=cJSON_AddObjectToObject(j,"historico");if(!h)return;
+    cJSON_AddStringToObject(h,"etapa",histEtapa.load());cJSON_AddBoolToObject(h,"pronto",histPronto);
+    cJSON_AddNumberToObject(h,"dias",HIST_DIAS);cJSON_AddNumberToObject(h,"registros",histRegistros);
+    cJSON_AddNumberToObject(h,"bytes",histBytes);cJSON_AddNumberToObject(h,"limite_bytes",histLimite);
+    cJSON_AddNumberToObject(h,"capacidade_bruta",histLimite/32);
+    cJSON_AddNumberToObject(h,"perdidos_boot",histPerdas);cJSON_AddNumberToObject(h,"corrompidos",histCorrompidos);
+    cJSON_AddNumberToObject(h,"falhas_boot",histFalhas);
+    uint32_t t=utcHistorico();
+    if(t>=1704067200){
+        char primeiro[11],ultimo[11];int32_t d=diaHistorico(t);
+        nomeDiaHistorico(d-89,primeiro,sizeof(primeiro));nomeDiaHistorico(d,ultimo,sizeof(ultimo));
+        cJSON_AddStringToObject(h,"inicio",primeiro);cJSON_AddStringToObject(h,"fim",ultimo);
+    }
+}
+void iniciarExportacaoHistorico(){
+    if(!autorizar(true))return;
+    uint32_t utc=utcHistorico();int32_t inicio,fim;
+    if(utc<1704067200||!dataHistorico(servidor.arg("inicio").c_str(),inicio)||
+        !dataHistorico(servidor.arg("fim").c_str(),fim)||!periodoHistorico(inicio,fim,diaHistorico(utc))){
+        servidor.send(400,"text/plain","Escolha datas dentro dos ultimos 90 dias (UTC-3), incluindo hoje.");return;
+    }
+    if(!histPronto||xSemaphoreTake(mutexHistorico,pdMS_TO_TICKS(20))!=pdTRUE){
+        servidor.send(503,"text/plain","Historico indisponivel; tente novamente.");return;
+    }
+    if(histExport.arquivos && millis()-histExport.ativoEm<300000){
+        xSemaphoreGive(mutexHistorico);servidor.send(409,"text/plain","Outra exportacao em andamento. Aguarde ou cancele-a.");return;
+    }
+    free(histExport.arquivos);histExport=ExportacaoHistorico{};
+    histExport.arquivos=(ArquivoHistorico*)heap_caps_calloc(HIST_EXPORT_ARQUIVOS,sizeof(ArquivoHistorico),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!histExport.arquivos){xSemaphoreGive(mutexHistorico);servidor.send(503,"text/plain","Memoria insuficiente para exportar.");return;}
+    File dir=LittleFS.open("/historico_v1"),f;bool excedeu=false;
+    while(dir && (f=dir.openNextFile())){
+        int32_t dia;bool semData;
+        if(!f.isDirectory()&&nomeArquivoHistorico(f.name(),dia,semData)&&!semData&&dia>=inicio&&dia<=fim){
+            if(histExport.quantidade==HIST_EXPORT_ARQUIVOS){excedeu=true;f.close();break;}
+            auto &a=histExport.arquivos[histExport.quantidade++];
+            snprintf(a.nome,sizeof(a.nome),"%s",f.path());a.bytes=f.size();
+        }
+        f.close();
+    }
+    dir.close();
+    std::sort(histExport.arquivos,histExport.arquivos+histExport.quantidade,
+        [](const ArquivoHistorico &a,const ArquivoHistorico &b){return strcmp(a.nome,b.nome)<0;});
+    snprintf(histExport.token,sizeof(histExport.token),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());
+    histExport.ultimaSeq=histSequencia;
+    histExport.ativoEm=millis();xSemaphoreGive(mutexHistorico);
+    if(excedeu){free(histExport.arquivos);histExport=ExportacaoHistorico{};servidor.send(413,"text/plain","Muitos segmentos. Exporte um periodo menor.");return;}
+    String resposta=String("{\"token\":\"")+histExport.token+"\",\"arquivos\":"+histExport.quantidade+"}";
+    servidor.send(200,"application/json",resposta);
+}
+void paginaExportacaoHistorico(){
+    if(!autorizar())return;
+    if(!histExport.arquivos||servidor.arg("sessao")!=histExport.token||millis()-histExport.ativoEm>300000){
+        servidor.send(410,"text/plain","Exportacao expirada. Inicie novamente.");return;
+    }
+    String pos=servidor.arg("pos");char *fim;
+    unsigned long arquivo=strtoul(pos.c_str(),&fim,10);
+    if(fim==pos.c_str()||*fim!=':'){servidor.send(400);return;}
+    const char *p=fim+1;unsigned long offset=strtoul(p,&fim,10);
+    if(fim==p||*fim||arquivo>histExport.quantidade||offset%32||
+       (arquivo<histExport.quantidade&&offset>histExport.arquivos[arquivo].bytes)){
+        servidor.send(400);return;
+    }
+    if(xSemaphoreTake(mutexHistorico,pdMS_TO_TICKS(20))!=pdTRUE){servidor.send(503,"text/plain","Armazenamento ocupado.");return;}
+    String csv;
+    if(!csv.reserve(25000)){xSemaphoreGive(mutexHistorico);servidor.send(503,"text/plain","Memoria insuficiente.");return;}
+    if(arquivo==0&&offset==0)csv="sequencia;utc;horario_utc_menos_3;boot;segundos_desde_boot;evento;ocupacao;consumo;modo_corrente;campos_validos;detalhe;contexto;dia_retencao\r\n";
+    const char *tipos[]={"","reinicio","estado","continuidade","relogio","configuracao","perda_registros","fim_observacao","continuidade_dia"};
+    unsigned n=0;bool falhou=false;
+    while(arquivo<histExport.quantidade&&n<HIST_EXPORT_REGISTROS){
+        auto &a=histExport.arquivos[arquivo];File f=LittleFS.open(a.nome,"r");
+        if(!f){falhou=true;break;}f.seek(offset);
+        while(offset+32<=a.bytes&&n<HIST_EXPORT_REGISTROS){
+            RegistroHistorico r;if(f.read((uint8_t*)&r,sizeof(r))!=sizeof(r)){falhou=true;break;}
+            offset+=32;++n;
+            char dia[11];memcpy(dia,strrchr(a.nome,'/')+1,10);dia[10]=0;
+            if(!registroHistoricoValido(r)){
+                csv+=";;;;;registro_corrompido;;;;;;;";csv+=dia;csv+="\r\n";continue;
+            }
+            if(r.seq>histExport.ultimaSeq){falhou=true;break;}
+            char hora[24]="",linha[256];
+            if(r.utc){time_t t=r.utc-10800;struct tm v;gmtime_r(&t,&v);strftime(hora,sizeof(hora),"%Y-%m-%d %H:%M:%S",&v);}
+            snprintf(linha,sizeof(linha),"%lu;%lu;%s;%lu;%lu;%s;%s;%s;%s;%u;%lu;%lu;%s\r\n",
+                (unsigned long)r.seq,(unsigned long)r.utc,hora,(unsigned long)r.boot,(unsigned long)r.segundos,tipos[r.tipo],
+                r.ocupacao==1?"livre":r.ocupacao==2?"ocupada":"",
+                r.consumo==1?"abaixo_do_limiar":r.consumo==2?"consumo_detectado":"",
+                (r.tipo==HIST_ESTADO||r.tipo==HIST_CONTINUIDADE||r.tipo==HIST_DIA||r.tipo==HIST_CONFIG)?(r.flags&8?"ac":"dc"):"",
+                r.flags&3,(unsigned long)r.detalhe,(unsigned long)r.contexto,dia);
+            csv+=linha;
+        }
+        f.close();if(falhou)break;
+        if(offset+32>a.bytes){
+            if(offset<a.bytes){csv+=";;;;;cauda_incompleta;;;;;;;\r\n";}
+            ++arquivo;offset=0;
+        }
+    }
+    histExport.ativoEm=millis();xSemaphoreGive(mutexHistorico);
+    if(falhou){servidor.send(409,"text/plain","Arquivo mudou ou expirou. Reinicie a exportacao.");return;}
+    servidor.sendHeader("Cache-Control","no-store");
+    servidor.sendHeader("X-Historico-Proximo",String(arquivo)+":"+offset);
+    servidor.sendHeader("X-Historico-Fim",arquivo==histExport.quantidade?"1":"0");
+    servidor.send(200,"text/csv; charset=utf-8",csv);
 }

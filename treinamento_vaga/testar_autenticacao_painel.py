@@ -38,7 +38,7 @@ int main(){
 }
 '''
         compiler=os.environ.get('CXX',shutil.which('g++') or 'g++')
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             p=Path(d);(p/'test.cpp').write_text(code,encoding='utf-8')
             exe=p/('test.exe' if os.name=='nt' else 'test')
             env=dict(os.environ);env['PATH']=str(Path(compiler).parent)+os.pathsep+env.get('PATH','')
