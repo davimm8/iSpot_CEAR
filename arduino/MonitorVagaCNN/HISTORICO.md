@@ -133,9 +133,40 @@ O sistema depende de horário correto para excluir dias. Um grande erro do reló
 para o futuro pode expirar dados indevidamente; confirme NTP no ensaio real.
 As fotografias e as tabelas de treinamento não são tocadas.
 
-## Como calcular durações
+## Durações calculadas ao encerrar intervalos
 
-O CSV não soma durações automaticamente. Ele fornece os eventos necessários:
+O firmware calcula a duração uma única vez, quando termina um intervalo de
+ocupação ou consumo. Não há contador contínuo na interface. Os eventos
+`duracao_ocupacao` e `duracao_consumo` acrescentam um registro de 32 bytes por
+intervalo encerrado, com início, fim e duração. O formato binário anterior é
+preservado, e os arquivos antigos continuam legíveis; não há cálculo retroativo
+automático para eventos gravados por versões anteriores.
+
+A duração usa a diferença de tempo monotônico no mesmo boot. Os horários UTC
+servem para apresentação; ajustes do relógio não aumentam a duração. O consumo
+é o detectado pelo sensor, não uma confirmação do estado da bateria.
+
+Um intervalo completo exige observar o estado inativo antes de sua entrada e
+observar sua saída. Se o sistema começa com atividade em andamento, perde a
+imagem/leitura ou muda a configuração, o trecho é marcado como parcial. Em perda
+de observação, termina no último instante válido, sem contar o tempo desconhecido.
+A espera interna pelos três quadros de confirmação apenas aguarda a transição;
+as durações usam os instantes das decisões confirmadas, não o instante físico
+exato da passagem do veículo. Ambiguidade real ou imagem antiga encerra o trecho.
+
+Após reiniciar, começa uma nova observação parcial se houver atividade. Não se
+une automaticamente um intervalo anterior à falta de energia. O trecho que estava
+aberto quando houve desligamento não ganha um resumo artificial: seus registros
+de estado/continuidade permanecem disponíveis para análise posterior.
+
+As colunas adicionais são `duracao_segundos`, `inicio_utc` e `parcial` (0/1).
+O fim está em `utc` / `horario_utc_menos_3`. Essas três colunas ficam vazias em
+outros eventos. UTC zero indica horário desconhecido. Um intervalo iniciado
+antes do período selecionado pode aparecer inteiro no dia do encerramento;
+não é um total recortado ao período exportado. Não some resumos e eventos de
+estado como se fossem intervalos diferentes.
+
+Para analisar registros antigos ou intervalos sem resumo:
 
 1. Ordene por boot e segundos_desde_boot; use sequência para desempatar.
    Arquivos de recuperação podem fazer o CSV vir fora da ordem dos eventos.
@@ -162,11 +193,12 @@ Campos do CSV:
 | segundos_desde_boot | Tempo monotônico em segundos, sem wrap de millis a 49 dias |
 | evento | Tipo descrito acima |
 | ocupacao / consumo | Apenas estados conclusivos; vazio quando ausentes |
-| modo_corrente | ac ou dc nos registros de estado/configuração |
+| modo_corrente | ac ou dc nos registros de estado/configuração e duração de consumo |
 | campos_validos | Bits: 1 ocupação, 2 consumo; 3 ambos |
-| detalhe | reinicio: motivo de reset; fim_observacao: máscara de campos encerrados; perda: quantidade; configuracao: limiar em mA; relogio: UTC anterior |
-| contexto | Hash da configuração; em reinicio, sequência anterior encontrada |
+| detalhe | duração: segundos; reinicio: motivo de reset; fim_observacao: máscara de campos encerrados; perda: quantidade; configuracao: limiar em mA; relogio: UTC anterior |
+| contexto | duração: UTC inicial; demais eventos: hash da configuração; em reinicio, sequência anterior encontrada |
 | dia_retencao | Dia do arquivo no calendário UTC−3 |
+| duracao_segundos / inicio_utc / parcial | Resumo do intervalo, apenas nos eventos de duração |
 
 ## Validação
 

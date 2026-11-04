@@ -75,6 +75,37 @@ insiste indefinidamente no mesmo aviso. Novo evento/boot permite novo aviso.
 Erros permanentes de token/grupo/permissao bloqueiam Telegram ate reiniciar; a
 captura continua. Sem internet/NTP o aviso pode expirar; nao ha historico de fotos.
 
+## Duracoes de ocupacao e consumo
+
+As legendas dos dois formatos incluem o ultimo intervalo encerrado ainda nao
+comunicado, com duracao, inicio e fim UTC-3. Exemplo:
+
+    Vaga: livre
+    03/11/2026 16:00:00 UTC-3
+    Consumo: Abaixo do limiar
+    Ocupacao - intervalo encerrado: 1 h 23 min 00 s
+    03/11 14:37:00 a 03/11 16:00:00 UTC-3
+    Consumo - intervalo encerrado: 0 h 48 min 00 s
+    03/11 14:40:00 a 03/11 15:28:00 UTC-3
+
+Consumo significa atividade detectada pelo sensor. Um trecho com inicio
+desconhecido ou observacao interrompida recebe a indicacao "parcial".
+O resumo nao soma continuamente; e calculado no encerramento e gravado na flash.
+Nao conta lacunas nem une boots. O historico CSV e a fonte para todos os intervalos.
+
+Um encerramento completo novo pode gerar mensagem mesmo que o ultimo estado
+enviado seja igual: assim uma liberacao confirmada seguida de nova ocupacao pode
+comunicar a duracao anterior. Os tempos de estabilidade de 60 s livre / 10 s
+ocupada permanecem. Trechos parciais, sozinhos, nao provocam novas mensagens;
+acompanham a proxima notificacao elegivel. Inconclusivos continuam suprimidos no
+formato padrao. A foto representa o estado atual indicado na mensagem, nao a
+fotografia do inicio/fim dos intervalos anteriores.
+
+Apenas o ultimo resumo de cada tipo fica pendente em RAM. Varias transicoes
+durante indisponibilidade do Telegram podem substituir resumos pendentes; todos
+os resumos gravados ficam no historico, sujeito a espaco e retencao. Reiniciar
+descarta essa pendencia de envio, sem apagar os registros da flash.
+
 ## Diagnostico e ensaio na placa
 
 No painel: telegram, telegram_ok, telegram_erros, telegram_pendente.

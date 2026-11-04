@@ -11,6 +11,8 @@ end = source.index("esp_err_t respostaTelegramCNN(", begin)
 routine = source[begin:end]
 ack_start = source.index("void registrarAvisoTelegram(const AvisoTelegram &a) {")
 ack = source[ack_start:source.index("bool telegramConfigurado()",ack_start)]
+duration_defs=source[source.index('struct DuracaoEncerrada {'):source.index('IntervaloObservado intervaloOcupacao')]
+duration_fn=source[source.index('void anexarDuracoesTelegram(AvisoTelegram &a) {'):source.index('void atualizarHistorico() {')]
 stub = r'''
 #include <atomic>
 #include <cstdint>
@@ -35,7 +37,7 @@ struct Situacao {
 struct AvisoTelegram {
  uint8_t *foto=nullptr; size_t tamanho=0;
  uint32_t revisao=0,criado=0; Estado estado=Estado::Inconclusiva;
- uint32_t geracao=0,contexto=0; int consumo=-1; char texto[950]={};
+ uint32_t geracao=0,contexto=0,duracaoOcupacaoId=0,duracaoConsumoId=0; int consumo=-1; char texto[950]={};
 } enviado;
 bool tgPronto=true,modeloOK=true,LIBERAR_CLASSIFICACAO=true;
 bool telegramFormatoTeste=true;
@@ -122,12 +124,21 @@ int main(){
  for(auto palavra:{"Motivo:","Quadro:","Pontuacao","Modelo:","ROI","Foto completa"})
    assert(!strstr(enviado.texto,palavra));
  entregar();
- puts("OK: deduplicacao no boot, recuperacao, reinicio, foto e formatos padrao/teste.");
+ duracaoOcupacao={1,1800000000,1800000060,60,false};
+ passo(980000);assert(quantidade==10&&strstr(enviado.texto,"0 h 01 min 00 s"));
+ assert(enviado.duracaoOcupacaoId==1);entregar();passo(990000);assert(quantidade==10);
+ // Trechos parciais nao geram, sozinhos, novas notificacoes de ocupacao.
+ duracaoOcupacao={2,1800000100,1800000110,10,true};
+ passo(1000000);assert(quantidade==10);
+ AvisoTelegram resumo;anexarDuracoesTelegram(resumo);
+ assert(strstr(resumo.texto,"parcial")&&resumo.duracaoOcupacaoId==2);
+ puts("OK: Telegram, duracoes, deduplicacao e identificacao de trecho parcial.");
 }
 '''
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
     cpp = Path(directory) / "telegram.cpp"
     exe = Path(directory) / "telegram.exe"
-    cpp.write_text(stub + ack + routine + tests, encoding="utf-8")
+    duration_globals='DuracaoEncerrada duracaoOcupacao,duracaoConsumo;std::atomic<uint32_t> duracaoOcupacaoEnviada{0},duracaoConsumoEnviada{0};\n'
+    cpp.write_text(stub + duration_defs + duration_globals + duration_fn + ack + routine + tests, encoding="utf-8")
     subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", str(cpp), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

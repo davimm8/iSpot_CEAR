@@ -230,6 +230,7 @@ struct AvisoTelegram {
     uint32_t geracao=0;
     int consumo=-1;
     uint32_t contexto=0;
+    uint32_t duracaoOcupacaoId=0,duracaoConsumoId=0;
     char texto[950]={};
 };
 QueueHandle_t filaAvisos=nullptr;
@@ -248,7 +249,8 @@ constexpr uint32_t HIST_DIAS=90,HIST_CONTINUIDADE_S=300;
 constexpr size_t HIST_LIMITE_BYTES=1280*1024,HIST_RESERVA_FS=128*1024;
 constexpr unsigned HIST_EXPORT_ARQUIVOS=512,HIST_EXPORT_REGISTROS=96;
 enum : uint8_t { HIST_BOOT=1,HIST_ESTADO=2,HIST_CONTINUIDADE=3,HIST_RELOGIO=4,
-    HIST_CONFIG=5,HIST_PERDA=6,HIST_FIM=7,HIST_DIA=8 };
+    HIST_CONFIG=5,HIST_PERDA=6,HIST_FIM=7,HIST_DIA=8,
+    HIST_DURACAO_OCUPACAO=9,HIST_DURACAO_CONSUMO=10 };
 struct RegistroHistorico {
     uint32_t seq=0,utc=0,boot=0,segundos=0,detalhe=0,contexto=0;
     uint8_t tipo=0,ocupacao=0,consumo=0,flags=0;
@@ -257,6 +259,19 @@ struct RegistroHistorico {
 static_assert(sizeof(RegistroHistorico)==32,"Registro historico deve ter 32 bytes");
 // Estados: 0=campo ausente, 1=livre/abaixo limiar, 2=ocupada/consumo.
 // Flags: 1=ocupacao valida, 2=consumo valido, 4=UTC disponivel, 8=modo AC.
+// Duracoes: detalhe=duracao em segundos, contexto=UTC inicial, flag 16=parcial.
+struct IntervaloObservado {
+    uint8_t anterior=0;
+    uint32_t inicio=0,inicioUTC=0,ultimo=0,ultimoUTC=0;
+    bool parcial=true;
+};
+struct DuracaoEncerrada {
+    uint32_t id=0,inicioUTC=0,fimUTC=0,segundos=0;
+    bool parcial=false;
+};
+IntervaloObservado intervaloOcupacao,intervaloConsumo;
+DuracaoEncerrada duracaoOcupacao,duracaoConsumo;
+std::atomic<uint32_t> duracaoOcupacaoEnviada{0},duracaoConsumoEnviada{0};
 struct ArquivoHistorico { char nome[56]={};uint32_t bytes=0; };
 struct ExportacaoHistorico {
     ArquivoHistorico *arquivos=nullptr;
@@ -295,6 +310,9 @@ void tarefaHistorico(void *);
 void iniciarHistorico();
 bool enfileirarHistorico(RegistroHistorico r);
 void atualizarHistorico();
+void atualizarIntervalo(IntervaloObservado &i,DuracaoEncerrada &d,uint8_t estado,
+    const RegistroHistorico &base,uint8_t tipo,bool interromper);
+void anexarDuracoesTelegram(AvisoTelegram &a);
 void statusHistorico(cJSON *j);
 void iniciarExportacaoHistorico();
 void paginaExportacaoHistorico();
@@ -408,8 +426,8 @@ void loop() {
         servidor.handleClient();
         agendarCaptura(agora);
         atualizarCorrente(millis());
-        atualizarTelegramCNN(millis());
         atualizarHistorico();
+        atualizarTelegramCNN(millis());
     }
     informarSerial(agora);
     // Cede uma fatia ao escalonador; nao determina o intervalo de captura.
@@ -1563,6 +1581,8 @@ uint32_t contextoTelegram(const Roi &r) {
     return h;
 }
 void registrarAvisoTelegram(const AvisoTelegram &a) {
+    if(a.duracaoOcupacaoId)duracaoOcupacaoEnviada=a.duracaoOcupacaoId;
+    if(a.duracaoConsumoId)duracaoConsumoEnviada=a.duracaoConsumoId;
     // Falha visual nao apaga o ultimo estado conhecido de ocupacao.
     if(a.estado==Estado::Inconclusiva)return;
     bool mesmoContexto=tgContextoEntregue==a.contexto;
@@ -1592,6 +1612,7 @@ void atualizarTelegramCNN(uint32_t agora) {
     static bool temCandidato=false;static Estado candidato=Estado::Inconclusiva;
     static uint32_t inicio=0,geracao=0,tentativa=0;
     static int consumoCandidato=-2;
+    static uint32_t duracaoOcupacaoVista=0,duracaoConsumoVista=0;
     Situacao s;
     if(xSemaphoreTake(mutexDados,0)!=pdTRUE)return;
     s=situacao;xSemaphoreGive(mutexDados);
@@ -1615,8 +1636,14 @@ void atualizarTelegramCNN(uint32_t agora) {
         candidato=estado;geracao=s.geracao;inicio=agora;temCandidato=true;
         ++tgRevisao;
     }
+    if((!duracaoOcupacao.parcial && duracaoOcupacao.id!=duracaoOcupacaoVista)||
+       (!duracaoConsumo.parcial && duracaoConsumo.id!=duracaoConsumoVista)){
+        duracaoOcupacaoVista=duracaoOcupacao.id;duracaoConsumoVista=duracaoConsumo.id;++tgRevisao;
+    }
     const uint32_t revisao=tgRevisao.load();
-    if(tgEstadoEntregue==(int)estado && tgContextoEntregue==contexto &&
+    bool intervaloEncerrado=(!duracaoOcupacao.parcial && duracaoOcupacao.id!=duracaoOcupacaoEnviada)||
+        (!duracaoConsumo.parcial && duracaoConsumo.id!=duracaoConsumoEnviada);
+    if(!intervaloEncerrado && tgEstadoEntregue==(int)estado && tgContextoEntregue==contexto &&
         (consumo<0 || tgConsumoEntregue==consumo))return;
     uint32_t minimo=estado==Estado::Inconclusiva?TG_INCONCLUSIVO_MS:
         estado==Estado::Livre?TG_LIVRE_MS:TG_ESTAVEL_MS;
@@ -1648,6 +1675,7 @@ void atualizarTelegramCNN(uint32_t agora) {
         const char *circuito=consumo==1?"Consumo detectado":consumo==0?"Abaixo do limiar":"Indisponivel";
         snprintf(a.texto,sizeof(a.texto),"Vaga: %s\n%s\nConsumo: %s",nomeEstado(estado),data,circuito);
     }
+    anexarDuracoesTelegram(a);
     if(xQueueSend(filaAvisos,&a,0)!=pdTRUE){free(a.foto);tgOcupado=false;return;}
     tgEtapa="aviso_na_fila";
 }
@@ -1961,7 +1989,7 @@ uint32_t crcHistorico(const RegistroHistorico &r) {
     return ~crc;
 }
 bool registroHistoricoValido(const RegistroHistorico &r){
-    return r.seq && r.tipo>=HIST_BOOT && r.tipo<=HIST_DIA &&
+    return r.seq && r.tipo>=HIST_BOOT && r.tipo<=HIST_DURACAO_CONSUMO &&
         r.ocupacao<=2 && r.consumo<=2 && r.crc==crcHistorico(r);
 }
 int32_t diaHistorico(uint32_t utc){return (int64_t(utc)-10800)/86400;}
@@ -2174,6 +2202,48 @@ bool enfileirarHistorico(RegistroHistorico r){
     if(!filaHistorico||xQueueSend(filaHistorico,&r,0)!=pdTRUE){++histPerdas;return false;}
     return true;
 }
+// DURACOES_BEGIN: calcula uma vez ao encerrar; nao soma contadores no loop.
+void atualizarIntervalo(IntervaloObservado &i,DuracaoEncerrada &d,uint8_t estado,
+    const RegistroHistorico &base,uint8_t tipo,bool interromper) {
+    if(i.anterior==2 && (estado!=2 || interromper)){
+        const bool perdeu=estado==0 || interromper;
+        RegistroHistorico r=base;r.tipo=tipo;r.ocupacao=r.consumo=0;r.flags&=~3;
+        // Uma lacuna termina no ultimo instante valido, nunca no fim da lacuna.
+        if(perdeu){r.segundos=i.ultimo;r.utc=i.ultimoUTC;}
+        r.flags&=~4;if(r.utc)r.flags|=4;
+        const bool parcial=i.parcial||perdeu;
+        if(parcial)r.flags|=16;
+        r.detalhe=r.segundos-i.inicio;r.contexto=i.inicioUTC;
+        d.id++;if(!d.id)d.id=1;
+        d.inicioUTC=i.inicioUTC;d.fimUTC=r.utc;d.segundos=r.detalhe;d.parcial=parcial;
+        enfileirarHistorico(r);
+    }
+    if(estado==2 && (i.anterior!=2 || interromper)){
+        i.inicio=base.segundos;i.inicioUTC=base.utc;
+        i.parcial=i.anterior!=1 || interromper;
+    }
+    if(estado==2){i.ultimo=base.segundos;i.ultimoUTC=base.utc;}
+    i.anterior=estado;
+}
+// DURACOES_END
+void anexarDuracoesTelegram(AvisoTelegram &a) {
+    auto anexar=[&](const DuracaoEncerrada &d,uint32_t enviada,const char *nome,uint32_t &id){
+        if(!d.id || d.id==enviada)return;
+        char inicio[24]="sem horario",fim[24]="sem horario";
+        auto hora=[](uint32_t utc,char *s,size_t n){if(!utc)return;
+            time_t t=utc-10800;struct tm v;gmtime_r(&t,&v);strftime(s,n,"%d/%m %H:%M:%S",&v);};
+        hora(d.inicioUTC,inicio,sizeof(inicio));hora(d.fimUTC,fim,sizeof(fim));
+        char linha[210];snprintf(linha,sizeof(linha),
+            "\n%s%s: %lu h %02lu min %02lu s\n%s a %s UTC-3",nome,
+            d.parcial?" (trecho observado; parcial)":" - intervalo encerrado",
+            (unsigned long)(d.segundos/3600),(unsigned long)(d.segundos/60%60),
+            (unsigned long)(d.segundos%60),inicio,fim);
+        size_t usado=strlen(a.texto),n=strlen(linha);
+        if(usado+n<sizeof(a.texto)){memcpy(a.texto+usado,linha,n+1);id=d.id;}
+    };
+    anexar(duracaoOcupacao,duracaoOcupacaoEnviada,"Ocupacao",a.duracaoOcupacaoId);
+    anexar(duracaoConsumo,duracaoConsumoEnviada,"Consumo",a.duracaoConsumoId);
+}
 void atualizarHistorico() {
     static uint32_t ultimaConsulta=0,ultimaContinuidade=0,ultimoUTC=0,ultimoSeg=0,contextoAnterior=0;
     static int32_t ultimoDia=0;
@@ -2182,7 +2252,6 @@ void atualizarHistorico() {
     if(histExport.arquivos&&millis()-histExport.ativoEm>=300000){
         free(histExport.arquivos);histExport=ExportacaoHistorico{};
     }
-    if(!histPronto)return;
     Situacao s;if(xSemaphoreTake(mutexDados,0)!=pdTRUE)return;s=situacao;xSemaphoreGive(mutexDados);
     auto l=copiarCorrente();uint32_t agora=millis();
     bool visual=s.amostraValida&&s.quadro&&agora-s.recebidoEm<=OBSOLETO_MS&&
@@ -2209,6 +2278,11 @@ void atualizarHistorico() {
         a.detalhe=uint32_t(correnteLimiar*1000);enfileirarHistorico(a);
     }
     bool config=contextoAnterior!=hash;contextoAnterior=hash;
+    // A espera pelos tres quadros faz parte da confirmacao da transicao.
+    // Falha/ambiguidade real encerra o trecho; confirmacao interna apenas aguarda.
+    if(config || !visual || strcmp(s.motivo,"confirmando_quadros"))
+        atualizarIntervalo(intervaloOcupacao,duracaoOcupacao,r.ocupacao,r,HIST_DURACAO_OCUPACAO,config);
+    atualizarIntervalo(intervaloConsumo,duracaoConsumo,r.consumo,r,HIST_DURACAO_CONSUMO,config);
     uint8_t encerrados=mascaraAnterior&~mascara;
     if(config)encerrados=mascaraAnterior;
     if(encerrados){
@@ -2290,8 +2364,8 @@ void paginaExportacaoHistorico(){
     if(xSemaphoreTake(mutexHistorico,pdMS_TO_TICKS(20))!=pdTRUE){servidor.send(503,"text/plain","Armazenamento ocupado.");return;}
     String csv;
     if(!csv.reserve(25000)){xSemaphoreGive(mutexHistorico);servidor.send(503,"text/plain","Memoria insuficiente.");return;}
-    if(arquivo==0&&offset==0)csv="sequencia;utc;horario_utc_menos_3;boot;segundos_desde_boot;evento;ocupacao;consumo;modo_corrente;campos_validos;detalhe;contexto;dia_retencao\r\n";
-    const char *tipos[]={"","reinicio","estado","continuidade","relogio","configuracao","perda_registros","fim_observacao","continuidade_dia"};
+    if(arquivo==0&&offset==0)csv="sequencia;utc;horario_utc_menos_3;boot;segundos_desde_boot;evento;ocupacao;consumo;modo_corrente;campos_validos;detalhe;contexto;dia_retencao;duracao_segundos;inicio_utc;parcial\r\n";
+    const char *tipos[]={"","reinicio","estado","continuidade","relogio","configuracao","perda_registros","fim_observacao","continuidade_dia","duracao_ocupacao","duracao_consumo"};
     unsigned n=0;bool falhou=false;
     while(arquivo<histExport.quantidade&&n<HIST_EXPORT_REGISTROS){
         auto &a=histExport.arquivos[arquivo];File f=LittleFS.open(a.nome,"r");
@@ -2301,22 +2375,26 @@ void paginaExportacaoHistorico(){
             offset+=32;++n;
             char dia[11];memcpy(dia,strrchr(a.nome,'/')+1,10);dia[10]=0;
             if(!registroHistoricoValido(r)){
-                csv+=";;;;;registro_corrompido;;;;;;;";csv+=dia;csv+="\r\n";continue;
+                csv+=";;;;;registro_corrompido;;;;;;;";csv+=dia;csv+=";;;\r\n";continue;
             }
             if(r.seq>histExport.ultimaSeq){falhou=true;break;}
             char hora[24]="",linha[256];
             if(r.utc){time_t t=r.utc-10800;struct tm v;gmtime_r(&t,&v);strftime(hora,sizeof(hora),"%Y-%m-%d %H:%M:%S",&v);}
-            snprintf(linha,sizeof(linha),"%lu;%lu;%s;%lu;%lu;%s;%s;%s;%s;%u;%lu;%lu;%s\r\n",
+            snprintf(linha,sizeof(linha),"%lu;%lu;%s;%lu;%lu;%s;%s;%s;%s;%u;%lu;%lu;%s",
                 (unsigned long)r.seq,(unsigned long)r.utc,hora,(unsigned long)r.boot,(unsigned long)r.segundos,tipos[r.tipo],
                 r.ocupacao==1?"livre":r.ocupacao==2?"ocupada":"",
                 r.consumo==1?"abaixo_do_limiar":r.consumo==2?"consumo_detectado":"",
-                (r.tipo==HIST_ESTADO||r.tipo==HIST_CONTINUIDADE||r.tipo==HIST_DIA||r.tipo==HIST_CONFIG)?(r.flags&8?"ac":"dc"):"",
+                (r.tipo==HIST_ESTADO||r.tipo==HIST_CONTINUIDADE||r.tipo==HIST_DIA||r.tipo==HIST_CONFIG||r.tipo==HIST_DURACAO_CONSUMO)?(r.flags&8?"ac":"dc"):"",
                 r.flags&3,(unsigned long)r.detalhe,(unsigned long)r.contexto,dia);
             csv+=linha;
+            if(r.tipo==HIST_DURACAO_OCUPACAO||r.tipo==HIST_DURACAO_CONSUMO){
+                snprintf(linha,sizeof(linha),";%lu;%lu;%u\r\n",(unsigned long)r.detalhe,
+                    (unsigned long)r.contexto,(r.flags&16)?1:0);csv+=linha;
+            }else csv+=";;;\r\n";
         }
         f.close();if(falhou)break;
         if(offset+32>a.bytes){
-            if(offset<a.bytes){csv+=";;;;;cauda_incompleta;;;;;;;\r\n";}
+            if(offset<a.bytes){csv+=";;;;;cauda_incompleta;;;;;;;;;;\r\n";}
             ++arquivo;offset=0;
         }
     }
