@@ -41,8 +41,8 @@ constexpr uint32_t TG_ESTAVEL_MS=10000, TG_INCONCLUSIVO_MS=120000;
 constexpr uint32_t TG_LIVRE_MS=60000;
 constexpr uint32_t TG_VALIDADE_MS=60000, TG_HTTP_MS=20000;
 // HSTS023R 200 A: saida 2,5 V +/- 625 mV, uma passagem, sem divisor.
-// ESP32-S3: GPIO4 e ADC1. GPIO32 do sketch WROOM original NAO e equivalente.
-constexpr uint8_t PIN_SENSOR=4;
+// ESP32-S3: GPIO16 e ADC2_CH5; leitura oneshot. Validar amostragem com Wi-Fi ativo.
+constexpr uint8_t PIN_SENSOR=16;
 constexpr float PASSAGENS=1.0f, MV_POR_A=625.0f/200.0f*PASSAGENS;
 constexpr unsigned N_JANELA=1000, N_CALIBRACAO=2000;
 constexpr uint32_t SENSOR_OBSOLETO_MS=4000;
@@ -614,7 +614,7 @@ void capturarEAnalisar() {
             if(!ok){motivo="falha_ou_prazo_CNN";resetarFiltro();}
             else if(!LIBERAR_CLASSIFICACAO){motivo="modelo_aguarda_validacao_local";resetarFiltro();}
             else {
-                Estado candidato=p<=modelo::LIMIAR_LIVRE?Estado::Livre:p>=modelo::LIMIAR_OCUPADA?Estado::Ocupada:Estado::Inconclusiva;
+                Estado candidato=p<modelo::LIMIAR_LIVRE?Estado::Livre:p>=modelo::LIMIAR_OCUPADA?Estado::Ocupada:Estado::Inconclusiva;
                 if(nova)estado=confirmar(candidato);
                 else estado=base.estado;
                 motivo=candidato==Estado::Inconclusiva?"pontuacao_ambigua":estado==Estado::Inconclusiva?"confirmando_quadros":"CNN";
@@ -810,7 +810,7 @@ summary{cursor:pointer;font-weight:600}.statusline{overflow-wrap:anywhere}
 <p id="correnteResumo" class="helper">Aguardando configuração da ESP32.</p>
 <div class="actions"><button id="correnteAplicar" class="primary">Aplicar medição</button><button id="correnteCalibrar" disabled>Calibrar SEM corrente</button></div>
 <p class="helper">Calibre com corrente zero após cada reinício. Modo e limiar são salvos na ESP; a escala só altera este gráfico.</p>
-<dl><dt>Tensão no GPIO4</dt><dd id="mv">—</dd><dt>Zero calibrado</dt><dd id="zero">—</dd><dt>Residual sem carga</dt><dd id="noise">—</dd><dt>Taxa de amostragem</dt><dd id="hz">—</dd></dl>
+<dl><dt>Tensão no GPIO16</dt><dd id="mv">—</dd><dt>Zero calibrado</dt><dd id="zero">—</dd><dt>Residual sem carga</dt><dd id="noise">—</dd><dt>Taxa de amostragem</dt><dd id="hz">—</dd></dl>
 <p id="correnteMensagem" class="statusline" role="status"></p>
 <div class="notice">Consumo elétrico não confirma a carga da bateria nem informa seu percentual.</div></aside></div>
 <section class="mini"><div class="card"><small>MÉDIA / DC</small><strong id="dc">—</strong></div><div class="card"><small>AC RMS</small><strong id="ac">—</strong></div><div class="card"><small>RMS TOTAL</small><strong id="total">—</strong></div></section>

@@ -10,8 +10,11 @@ O arquivo original ESP32_Corrente_WiFi.ino permanece intacto na raiz.
 ## Ligação e configuração
 
 O arquivo recebido foi feito para ESP32-WROOM, com entrada no GPIO32.
-No **ESP32-S3 N8R2**, a entrada adotada é **GPIO4 (ADC1)**.
-Conecte a saída analógica do sensor a GPIO4 e o GND do sensor ao GND da ESP.
+No **ESP32-S3 N8R2**, a entrada adotada é **GPIO16 (ADC2_CH5)**.
+Conecte a saída analógica do sensor a GPIO16 e o GND do sensor ao GND da ESP.
+O ADC2 também é usado pelo Wi-Fi; a leitura oneshot possui proteção no driver,
+mas a taxa e a validade das amostras devem ser verificadas com Wi-Fi e câmera
+ativos. Referência: https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/adc/adc_oneshot.html
 Preservada a hipótese do código recebido: **HSTS023R de 200 A, saída
 2,5 V ± 625 mV, uma passagem do condutor, sem divisor**. Confirme a variante
 e mantenha a alimentação correta do sensor conforme seu datasheet.

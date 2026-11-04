@@ -7,6 +7,13 @@ de treinamento e teste do [guia completo](../../treinamento_vaga/GUIA.md).
 
 ## Escopo
 
+- Limiares de operação ajustados em 04/11/2026: livre se `p_ocupada < 0,30`,
+  inconclusiva entre `0,30` (inclusive) e `0,85` (exclusive), ocupada se
+  `p_ocupada >= 0,85`. Permanecem as três imagens de confirmação e os tempos
+  de estabilidade do Telegram. O ajuste não altera os pesos nem constitui uma
+  nova avaliação de acurácia. Ao substituir `modelo_vaga.h` por outro exportado
+  do treinamento, confira os limiares, pois o arquivo contém esses valores.
+
 - Histórico persistente de 90 dias e exportação CSV por período:
   [capacidade, recuperação e interpretação das durações](HISTORICO.md).
   Não armazena fotografias nem classificações inconclusivas.

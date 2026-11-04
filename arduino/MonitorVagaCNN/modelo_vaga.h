@@ -5,7 +5,8 @@ constexpr bool TREINADO=true;
 constexpr unsigned VERSAO=2;
 constexpr unsigned LARGURA=96, ALTURA=183;
 constexpr const char *ID="cnn_v2_183_bf9f1676f6e8629a";
-constexpr float LIMIAR_LIVRE=1.500000000e-01f, LIMIAR_OCUPADA=8.500000000e-01f;
+// Limiar de livre ajustado em campo; pesos do modelo preservados.
+constexpr float LIMIAR_LIVRE=3.000000000e-01f, LIMIAR_OCUPADA=8.500000000e-01f;
 const float conv1_w[72]={
 2.591700256e-01f,8.178964257e-02f,-7.689734548e-02f,2.970155478e-01f,-2.454231232e-01f,9.185490757e-02f,3.245764971e-01f,-1.690499783e-01f,
 7.053837925e-02f,6.005725265e-02f,-2.251257151e-01f,2.097872645e-02f,2.285953462e-01f,-5.854916293e-03f,7.731068879e-02f,1.511467695e-01f,
