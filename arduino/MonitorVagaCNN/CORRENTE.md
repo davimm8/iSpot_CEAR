@@ -42,7 +42,18 @@ sketch recebido. Uma saída fora dessa faixa não é interpretada como corrente 
    O valor inicial de 1 A é uma configuração de partida, não uma calibração
    validada para este sensor/carregador.
 
-Modo e limiar persistem em NVS. O zero não persiste: calibre após cada boot.
+Modo, limiar e a **última calibração válida (zero e residual)** persistem em NVS.
+Na primeira gravação desta versão será necessário calibrar uma vez, pois versões
+anteriores não salvavam o zero. Depois disso, reiniciar não exige recalibração.
+O botão e o comando `z` continuam disponíveis para recalibrar sem corrente.
+A restauração verifica versão, GPIO, sensibilidade, valores e CRC. Se os dados
+forem incompatíveis ou corrompidos, a calibração será solicitada novamente.
+A corrente não é restaurada: o sistema aguarda uma janela nova de amostras.
+Uma calibração rejeitada não sobrescreve a última válida armazenada. Uma falha
+de gravação é sinalizada no painel/Serial; nessa situação, a calibração nova
+vale apenas no boot atual. Há uma tentativa de gravação por calibração concluída,
+nunca por amostra. Para repetir uma tentativa de gravação, recalibre.
+Recalibre se mudar sensor, alimentação, condicionamento ou observar desvio do zero.
 Calibrar com corrente pode absorver corrente DC no zero ou elevar o residual
 AC e mascarar atividade; o programa não consegue garantir que o circuito esteja
 sem corrente só a partir da média da tensão.
@@ -56,9 +67,13 @@ sem corrente só a partir da média da tensão.
 - Publicação protegida por seção crítica; o painel não acessa uma janela incompleta.
 - A taxa real, intervalos atrasados, maior intervalo e idade aparecem no JSON.
   Menos de 700 amostras/s, mais de 5% de intervalos acima de 2 ms,
-  um intervalo acima de 20 ms, saturação ou leitura com quatro segundos de idade
-  tornam o consumo inconclusivo. São critérios iniciais de qualidade de amostragem,
-  que precisam ser avaliados com a carga real de câmera e Telegram.
+  um intervalo acima de 20 ms impedem publicar a janela como leitura válida.
+  A aquisição reinicia a janela após uma pausa longa; uma janela completa com
+  amostragem irregular também é descartada. A última janela válida conserva seu
+  timestamp e permanece utilizável somente enquanto tiver menos de quatro segundos.
+  Falhas prolongadas tornam o consumo inconclusivo. Saturação não é ocultada;
+  calibração mantém os critérios de rejeição de qualidade anteriores.
+  O contador `janelas_descartadas` permite verificar o efeito de câmera/Wi-Fi/flash.
 - AC usa o maior entre o limiar configurado e duas vezes o residual da calibração.
   DC usa o módulo da corrente média e o limiar configurado.
 - Três janelas novas acima do limiar confirmam consumo_detectado.
@@ -92,6 +107,20 @@ Falha ou falta de calibração do sensor não impede a análise da câmera:
 a mensagem informa ocupação com consumo inconclusivo.
 
 ## Validação e roteiro na placa
+
+Desde 05/11/2026, a corrente usa `/api/corrente/status`, uma rota leve sem o
+mutex da imagem, consultada uma vez por segundo, sem requisições sobrepostas.
+Uma falha no status geral da câmera não limpa a corrente. Uma falha HTTP breve
+na rota do sensor conserva a leitura recente com aviso; após quatro segundos
+de idade da amostra (incluindo transporte), os números são removidos. Ajustar
+a escala não renova a idade. Calibração/saturação continuam suspendendo os valores.
+O gráfico não adiciona pontos duplicados para uma mesma janela.
+
+O sketch original consultava a cada segundo e não verificava os mesmos limites
+de qualidade temporal. No integrado, uma janela ruim apagava os números e
+reiniciava o gráfico, assim como qualquer falha do status geral. Estes mecanismos
+explicam como o sintoma podia ocorrer, mas a frequência de descarte e os tempos
+reais precisam ser conferidos no hardware para identificar a causa dominante.
 
 Os testes de software usam a tarefa de aquisição real com ADC/relógio simulados:
 zero, sinal AC de 10 A RMS com componente DC de 2 A, cálculo RMS, confirmação

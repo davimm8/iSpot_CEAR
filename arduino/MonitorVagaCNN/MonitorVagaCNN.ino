@@ -209,7 +209,7 @@ String coletorResultado="Nenhum arquivo confirmado pelo coletor";
 struct LeituraCorrente {
     float mv=0,zero=2500,dc=0,ac=0,total=0,ruidoZero=0,hz=0;
     unsigned atrasos=0;
-    uint32_t instante=0,sequencia=0,maiorIntervaloUs=0;
+    uint32_t instante=0,sequencia=0,maiorIntervaloUs=0,descartadas=0,calibracaoId=0;
     bool calibrado=false,calibrando=false,erroZero=false,saturado=false;
 };
 LeituraCorrente leituraCorrente;
@@ -221,6 +221,13 @@ float correnteLimiar=1.0f;
 int atividadeCorrente=-1,candidatoCorrente=-1;
 unsigned confirmacoesCorrente=0;
 uint32_t sequenciaCorrente=0;
+struct CalibracaoCorrenteSalva {
+    uint32_t versao=1,gpio=PIN_SENSOR;
+    float mvPorA=MV_POR_A,zero=0,ruido=0;
+    uint32_t crc=0;
+};
+uint32_t calibracaoSalvaId=0;
+bool falhaSalvarCalibracao=false;
 
 struct AvisoTelegram {
     uint8_t *foto=nullptr;
@@ -327,6 +334,11 @@ const char *nomeConsumo(int estado);
 void atualizarCorrente(uint32_t agora);
 void atualizarAtividadeCorrente(const LeituraCorrente &l,uint32_t agora);
 void adicionarCorrenteJSON(cJSON *j);
+void servirCorrente();
+uint32_t crcCalibracao(const CalibracaoCorrenteSalva &c);
+bool calibracaoCompativel(const CalibracaoCorrenteSalva &c);
+void carregarCalibracaoCorrente();
+void salvarCalibracaoCorrente(const LeituraCorrente &l);
 void configurarCorrente();
 void anexarCorrenteTelegram(AvisoTelegram &a,uint32_t agora);
 
@@ -705,6 +717,7 @@ void configurarPainel() {
     const char *headers[]={"X-Vaga-Token"};servidor.collectHeaders(headers,1);
     servidor.on("/",HTTP_GET,[]{if(autorizar()){String page=FPSTR(HTML);page.replace("%TOKEN_HTML%",tokenPainel);servidor.send(200,"text/html; charset=utf-8",page);}});
     servidor.on("/api/status",HTTP_GET,servirStatus);
+    servidor.on("/api/corrente/status",HTTP_GET,servirCorrente);
     servidor.on("/api/historico/exportar",HTTP_POST,iniciarExportacaoHistorico);
     servidor.on("/api/historico/pagina",HTTP_GET,paginaExportacaoHistorico);
     servidor.on("/api/historico/encerrar",HTTP_POST,[]{
@@ -809,7 +822,8 @@ summary{cursor:pointer;font-weight:600}.statusline{overflow-wrap:anywhere}
 <div><label for="scale">Escala visual (A)</label><input id="scale" type="number" min="1" max="240" step="1" value="32"></div></div>
 <p id="correnteResumo" class="helper">Aguardando configuração da ESP32.</p>
 <div class="actions"><button id="correnteAplicar" class="primary">Aplicar medição</button><button id="correnteCalibrar" disabled>Calibrar SEM corrente</button></div>
-<p class="helper">Calibre com corrente zero após cada reinício. Modo e limiar são salvos na ESP; a escala só altera este gráfico.</p>
+<p class="helper">A última calibração válida é restaurada ao ligar. Recalibre SEM corrente quando necessário. Modo e limiar também são salvos.</p>
+<p id="correnteQualidade" class="helper">Aguardando diagnóstico da aquisição.</p>
 <dl><dt>Tensão no GPIO16</dt><dd id="mv">—</dd><dt>Zero calibrado</dt><dd id="zero">—</dd><dt>Residual sem carga</dt><dd id="noise">—</dd><dt>Taxa de amostragem</dt><dd id="hz">—</dd></dl>
 <p id="correnteMensagem" class="statusline" role="status"></p>
 <div class="notice">Consumo elétrico não confirma a carga da bateria nem informa seu percentual.</div></aside></div>
@@ -904,6 +918,7 @@ document.getElementById('correnteAplicar').onclick=()=>comandoCorrente('/api/cor
 document.getElementById('correnteCalibrar').onclick=()=>{if(confirm('Confirma que o circuito está SEM corrente?'))comandoCorrente('/api/corrente/calibrar',new URLSearchParams())};
 const el=id=>document.getElementById(id);
 let historicoCorrente=[],ultimaJanela=null,ultimoModo=null,ultimaResposta=0,ultimoSensor=null;
+let recebidoCorrenteEm=0;
 function desenharGrafico(){
   const canvas=el('chart'),d=window.devicePixelRatio||1,w=canvas.clientWidth,h=210;
   canvas.width=Math.max(1,w*d);canvas.height=h*d;const g=canvas.getContext('2d');
@@ -935,6 +950,7 @@ function mostrarCorrente(l){
   if(!correnteInicializada){el('correnteModo').value=l.modo;el('correnteLimiar').value=l.limiar_a;correnteInicializada=true}
   el('correnteResumo').textContent='Em uso: '+(l.modo==='ac'?'AC RMS':'DC')+' · limiar efetivo '+l.limiar_efetivo_a.toFixed(2)+' A'+(l.modo==='ac'?' (considera o residual da calibração).':'.');
   el('correnteCalibrar').disabled=l.calibrando;
+  el('correnteQualidade').textContent='Idade: '+(l.idade_ms/1000).toFixed(1)+' s · janelas descartadas: '+(l.janelas_descartadas||0)+' · '+(l.falha_salvar_calibracao?'Falha ao salvar calibração':l.calibracao_salva?'Calibração salva':'Calibração ainda não salva');
   el('mv').textContent=l.mv.toFixed(1)+' mV';el('zero').textContent=l.zero_mv.toFixed(1)+' mV';
   el('noise').textContent=l.ruido_a.toFixed(2)+' A RMS';el('hz').textContent=l.hz.toFixed(0)+' Hz';
   el('readingLabel').textContent=l.modo==='ac'?'CORRENTE AC EFICAZ':'CORRENTE MÉDIA / DC';
@@ -967,8 +983,8 @@ function mostrarResumo(s){
   el('telegramDetalhe').textContent=s.telegram_ok+' entregas · '+s.telegram_erros+' erros · '+s.telegram;
 }
 function semComunicacao(mensagem){
-  ultimoSensor=null;limparCorrente('Sem dados recentes','Confira a conexão com a ESP32.');
-  el('connection').textContent=mensagem;el('correnteCalibrar').disabled=true;
+  // Uma falha do status da camera nao invalida a rota independente do sensor.
+  el('connection').textContent=mensagem;
   for(const k of ['vagaEstado','telegramEstado'])el(k).textContent='Sem atualização';
   el('vagaDetalhe').textContent='Aguardando comunicação com a ESP32.';
   el('telegramDetalhe').textContent='O painel não consegue confirmar o estado atual.';
@@ -979,14 +995,51 @@ async function status(){
   try{
     const r=await fetch('/api/status',{cache:'no-store',signal:controle.signal});
     if(!r.ok)throw Error('Painel indisponível (HTTP '+r.status+')');
-    const s=await r.json();mostrarCorrente(s.corrente);mostrarResumo(s);
+    const s=await r.json();mostrarResumo(s);
     ultimaResposta=Date.now();el('connection').textContent='Conectado à ESP32 · '+location.host+' · atualizado às '+new Date().toLocaleTimeString();
     el('status').textContent=JSON.stringify(s,null,2);roiSalva={...s.roi};if(!editando){roi={...roiSalva};desenhar()}
   }catch(e){semComunicacao(e.name==='AbortError'?'Tempo de resposta excedido.':e.message);el('status').textContent=e.message}
   finally{clearTimeout(prazo);setTimeout(status,2000)}
 }
 setInterval(()=>{if(ultimaResposta&&Date.now()-ultimaResposta>6500)semComunicacao('Sem resposta recente da ESP32.')},1000);
-el('scale').addEventListener('change',()=>{if(ultimoSensor)mostrarCorrente(ultimoSensor)});
+// CORRENTE_POLL_BEGIN: idade real da amostra, mesmo com erro HTTP ou escala alterada.
+function correnteRecente(){
+  return ultimoSensor?.valida && ultimoSensor.idade_ms+Date.now()-recebidoCorrenteEm<4000;
+}
+function verificarIdadeCorrente(){
+  if(ultimoSensor?.valida&&!correnteRecente()){
+    limparCorrente('Sem leitura recente','Última amostra expirou; aguardando nova medição.');
+    el('correnteQualidade').textContent='Amostra com mais de 4 s; não utilizada como corrente atual.';
+  }
+}
+function falhaConsultaCorrente(mensagem){
+  if(correnteRecente()){
+    el('stateDetail').textContent='Aguardando atualização; exibindo a última amostra recente.';
+    el('correnteQualidade').textContent=mensagem+' · idade '+((ultimoSensor.idade_ms+Date.now()-recebidoCorrenteEm)/1000).toFixed(1)+' s';
+  }else{
+    limparCorrente('Sem leitura recente',mensagem);
+    el('correnteCalibrar').disabled=true;
+  }
+}
+async function consultarCorrente(){
+  const inicio=Date.now(),controle=new AbortController(),prazo=setTimeout(()=>controle.abort(),3000);
+  try{
+    const r=await fetch('/api/corrente/status',{cache:'no-store',signal:controle.signal});
+    if(!r.ok)throw Error('Sensor: HTTP '+r.status);
+    const s=await r.json(),l=s.corrente;
+    if(!l||typeof l.valida!=='boolean'||!['idade_ms','ac_a','dc_a','total_a','sequencia','mv','zero_mv','ruido_a','hz','limiar_a','limiar_efetivo_a'].every(k=>Number.isFinite(l[k])))throw Error('Resposta inválida do sensor');
+    // Inclui o tempo de transporte de forma conservadora.
+    l.idade_ms+=Date.now()-inicio;recebidoCorrenteEm=Date.now();mostrarCorrente(l);
+  }catch(e){falhaConsultaCorrente(e.name==='AbortError'?'Sensor: tempo de resposta excedido.':e.message)}
+  finally{clearTimeout(prazo);setTimeout(consultarCorrente,Math.max(100,1000-(Date.now()-inicio)))}
+}
+function atualizarEscalaCorrente(){
+  if(correnteRecente())mostrarCorrente({...ultimoSensor,idade_ms:ultimoSensor.idade_ms+Date.now()-recebidoCorrenteEm}),recebidoCorrenteEm=Date.now();
+  else verificarIdadeCorrente();
+}
+// CORRENTE_POLL_END
+setInterval(verificarIdadeCorrente,250);
+el('scale').addEventListener('change',atualizarEscalaCorrente);
 window.addEventListener('resize',desenharGrafico);desenharGrafico();
 let historicoConfigurado=false,historicoExportando=false,historicoCancelar=false;
 function mostrarHistorico(h){
@@ -1044,7 +1097,7 @@ el('historicoExportar').onclick=async()=>{
   }
 };
 
-status();foto();</script></body></html>)HTML";
+status();consultarCorrente();foto();</script></body></html>)HTML";
 
 // Transporte ONVIF/Digest reutilizado da versao validada do projeto.
 void controlarColeta() {
@@ -1787,7 +1840,7 @@ void tarefaTelegramCNN(void *) {
 void tarefaSensorCorrente(void *) {
   TickType_t referencia = xTaskGetTickCount();
   const TickType_t periodo = pdMS_TO_TICKS(1) > 0 ? pdMS_TO_TICKS(1) : 1;
-  LeituraCorrente local;
+  LeituraCorrente local=copiarCorrente(); // Inclui zero/resto de ruido restaurados da NVS.
   unsigned n = 0, atrasos = 0;
   double media = 0, m2 = 0;
   uint32_t inicioCal = 0, primeiroUs = 0, anteriorUs = 0;
@@ -1809,6 +1862,18 @@ void tarefaSensorCorrente(void *) {
     }
     if (local.calibrando && millis() - inicioCal < 3000) continue;
     uint32_t agoraUs = micros();
+    // Uma pausa longa nao deve contaminar uma janela inteira de RMS.
+    // Recomece a janela; a ultima leitura publicada conserva seu timestamp.
+    if(n && !local.calibrando && uint32_t(agoraUs-anteriorUs)>20000){
+      ++local.descartadas;
+      portENTER_CRITICAL(&travaCorrente);leituraCorrente.descartadas=local.descartadas;portEXIT_CRITICAL(&travaCorrente);
+      n=0;media=m2=0;atrasos=0;maiorIntervaloUs=0;
+      // Nao esconda saturacao eletrica ja observada.
+      if(foraFaixa){
+        portENTER_CRITICAL(&travaCorrente);leituraCorrente.saturado=true;portEXIT_CRITICAL(&travaCorrente);
+      }
+      foraFaixa=false;
+    }
     if (!n) primeiroUs = agoraUs;
     else {
       uint32_t intervalo=agoraUs-anteriorUs;
@@ -1829,6 +1894,14 @@ void tarefaSensorCorrente(void *) {
     unsigned alvo = local.calibrando ? N_CALIBRACAO : N_JANELA;
     if (n < alvo) continue;
 
+    float hzJanela=(n-1)*1000000.0/uint32_t(agoraUs-primeiroUs);
+    if(!local.calibrando && !foraFaixa && (hzJanela<700 || atrasos>alvo/20 || maiorIntervaloUs>20000)){
+      ++local.descartadas;
+      portENTER_CRITICAL(&travaCorrente);leituraCorrente.descartadas=local.descartadas;portEXIT_CRITICAL(&travaCorrente);
+      n=0;media=m2=0;atrasos=0;foraFaixa=false;maiorIntervaloUs=0;
+      continue;
+    }
+
     float variancia = float(m2 / n);
     if (variancia < 0) variancia = 0;
     local.mv = media;
@@ -1842,6 +1915,7 @@ void tarefaSensorCorrente(void *) {
       local.calibrado = !foraFaixa && media >= 2300 && media <= 2700 && local.hz>=700 && atrasos<=alvo/20 && maiorIntervaloUs<=20000;
       local.erroZero = !local.calibrado;
       local.calibrando = false;
+      if(local.calibrado)++local.calibracaoId;
     }
     local.dc = (media - local.zero) / MV_POR_A;
     local.ac = sqrtf(variancia) / MV_POR_A;
@@ -1869,9 +1943,43 @@ void solicitarCalibracaoCorrente() {
     portEXIT_CRITICAL(&travaCorrente);
     atividadeCorrente=candidatoCorrente=-1;confirmacoesCorrente=0;
 }
+// CALIBRACAO_NVS_BEGIN: bloco versionado; so grava apos calibracao bem-sucedida.
+uint32_t crcCalibracao(const CalibracaoCorrenteSalva &c){
+    uint32_t crc=0xffffffffu;const auto *p=(const uint8_t*)&c;
+    for(size_t i=0;i<offsetof(CalibracaoCorrenteSalva,crc);++i){
+        crc^=p[i];for(int b=0;b<8;++b)crc=(crc>>1)^(0xedb88320u&-(crc&1));
+    }
+    return ~crc;
+}
+bool calibracaoCompativel(const CalibracaoCorrenteSalva &c){
+    return c.versao==1 && c.gpio==PIN_SENSOR && c.mvPorA==MV_POR_A &&
+        isfinite(c.zero)&&c.zero>=2300&&c.zero<=2700 &&
+        isfinite(c.ruido)&&c.ruido>=0&&c.ruido<=240 && c.crc==crcCalibracao(c);
+}
+void carregarCalibracaoCorrente(){
+    if(!nvsOK||preferencias.getBytesLength("sensor_cal")!=sizeof(CalibracaoCorrenteSalva))return;
+    CalibracaoCorrenteSalva c;
+    if(preferencias.getBytes("sensor_cal",&c,sizeof(c))!=sizeof(c)||!calibracaoCompativel(c))return;
+    leituraCorrente.zero=c.zero;leituraCorrente.ruidoZero=c.ruido;
+    leituraCorrente.calibrado=true;leituraCorrente.calibracaoId=calibracaoSalvaId=1;
+    // Sequencia zero: aguarda uma medicao nova, nao reaproveita corrente do boot anterior.
+}
+void salvarCalibracaoCorrente(const LeituraCorrente &l){
+    static uint32_t tentativaId=0;
+    if(!l.calibrado||l.calibrando||!l.calibracaoId||l.calibracaoId==calibracaoSalvaId||l.calibracaoId==tentativaId)return;
+    tentativaId=l.calibracaoId;
+    CalibracaoCorrenteSalva c;c.zero=l.zero;c.ruido=l.ruidoZero;c.crc=crcCalibracao(c);
+    bool ok=nvsOK&&calibracaoCompativel(c)&&preferencias.putBytes("sensor_cal",&c,sizeof(c))==sizeof(c);
+    falhaSalvarCalibracao=!ok;
+    if(ok)calibracaoSalvaId=l.calibracaoId;
+    CONSOLE.println(ok?"[CORRENTE] Calibracao salva; sera restaurada ao reiniciar.":
+        "[CORRENTE] Falha ao salvar calibracao; valida somente neste boot. Recalibre para tentar novamente.");
+}
+// CALIBRACAO_NVS_END
 void iniciarSensorCorrente() {
     pinMode(PIN_SENSOR,INPUT);analogReadResolution(12);
     analogSetPinAttenuation(PIN_SENSOR,ADC_11db);
+    carregarCalibracaoCorrente();
     if(nvsOK){
         correnteModoAC=preferencias.getBool("sensor_ac",true);
         correnteLimiar=preferencias.getFloat("sensor_lim",1.0f);
@@ -1879,8 +1987,8 @@ void iniciarSensorCorrente() {
     }
     // Prioridade 2, core 1; camera no core 0. Dorme entre as amostras.
     sensorTarefaOk=xTaskCreatePinnedToCore(tarefaSensorCorrente,"corrente",4096,nullptr,2,nullptr,1)==pdPASS;
-    CONSOLE.printf("[CORRENTE] GPIO%u | tarefa=%s | calibre SEM corrente no painel ou comando z\n",
-        PIN_SENSOR,sensorTarefaOk?"ok":"falha");
+    CONSOLE.printf("[CORRENTE] GPIO%u | tarefa=%s | calibracao=%s | z para recalibrar SEM corrente\n",
+        PIN_SENSOR,sensorTarefaOk?"ok":"falha",calibracaoSalvaId?"restaurada":"necessaria");
 }
 // CORRENTE_LOGICA_BEGIN: exercitado tambem no teste em computador.
 bool correnteValida(const LeituraCorrente &l,uint32_t agora) {
@@ -1921,13 +2029,15 @@ const char *motivoCorrente(const LeituraCorrente &l,uint32_t agora) {
 void atualizarCorrente(uint32_t agora) {
     if(CONSOLE.available()){char c=CONSOLE.read();if((c=='z'||c=='Z')&&sensorTarefaOk)solicitarCalibracaoCorrente();}
     LeituraCorrente l=copiarCorrente();
+    salvarCalibracaoCorrente(l);
     agora=millis(); // A tarefa pode publicar uma janela entre a chamada e a copia.
     atualizarAtividadeCorrente(l,agora);
     static uint32_t ultimo=0;
     if(agora-ultimo>=5000){
         ultimo=agora;
-        CONSOLE.printf("[CORRENTE] AC=%.2fA DC=%.2fA %s | %s | %.0fHz atrasos=%u\n",
-            l.ac,l.dc,nomeConsumo(atividadeCorrente),motivoCorrente(l,agora),l.hz,l.atrasos);
+        CONSOLE.printf("[CORRENTE] AC=%.2fA DC=%.2fA %s | %s | %.0fHz atrasos=%u idade=%lums descartadas=%lu\n",
+            l.ac,l.dc,nomeConsumo(atividadeCorrente),motivoCorrente(l,agora),l.hz,l.atrasos,
+            (unsigned long)(agora-l.instante),(unsigned long)l.descartadas);
     }
 }
 void adicionarCorrenteJSON(cJSON *j) {
@@ -1948,6 +2058,17 @@ void adicionarCorrenteJSON(cJSON *j) {
     cJSON_AddNumberToObject(c,"maior_intervalo_us",l.maiorIntervaloUs);
     cJSON_AddNumberToObject(c,"idade_ms",agora-l.instante);
     cJSON_AddNumberToObject(c,"sequencia",l.sequencia);
+    cJSON_AddNumberToObject(c,"janelas_descartadas",l.descartadas);
+    cJSON_AddBoolToObject(c,"calibracao_salva",l.calibracaoId && l.calibracaoId==calibracaoSalvaId);
+    cJSON_AddBoolToObject(c,"falha_salvar_calibracao",falhaSalvarCalibracao);
+}
+void servirCorrente(){
+    if(!autorizar())return;
+    cJSON *j=cJSON_CreateObject();if(!j){servidor.send(503);return;}
+    adicionarCorrenteJSON(j);
+    char *body=cJSON_PrintUnformatted(j);cJSON_Delete(j);
+    if(!body){servidor.send(503);return;}
+    servidor.sendHeader("Cache-Control","no-store");servidor.send(200,"application/json",body);free(body);
 }
 void configurarCorrente() {
     if(!autorizar(true))return;

@@ -25,17 +25,19 @@ void portEXIT_CRITICAL(int*){}
 uint32_t tick=0;
 unsigned samples=0;
 bool parar=true;
+unsigned pararEm=3000;
+bool inserirPausa=false,pausaFeita=false;
 constexpr unsigned N_JANELA=1000,N_CALIBRACAO=2000;
 constexpr uint32_t SENSOR_OBSOLETO_MS=4000;
 constexpr int PIN_SENSOR=4;
 constexpr float PASSAGENS=1, MV_POR_A=3.125f;
 TickType_t xTaskGetTickCount(){return tick;}
 TickType_t pdMS_TO_TICKS(unsigned n){return n;}
-void vTaskDelayUntil(TickType_t *t,TickType_t p){*t+=p;tick=*t;}
+void vTaskDelayUntil(TickType_t *t,TickType_t p){*t+=p;if(inserirPausa&&!pausaFeita&&samples==2500){*t+=30;pausaFeita=true;}tick=*t;}
 uint32_t millis(){return tick;}
 uint32_t micros(){return tick*1000;}
 float analogReadMilliVolts(int){
- if(samples==3000 && parar)throw std::runtime_error("fim");
+ if(samples==pararEm && parar)throw std::runtime_error("fim");
  // Calibracao sem corrente, depois 10 A RMS AC + 2 A DC.
  if(samples++<2000)return 2500;
  return 2500+MV_POR_A*(2+10*sqrtf(2)*sinf(2*3.141592653589793*60*tick/1000.0));
@@ -69,11 +71,24 @@ int main(){
  correnteModoAC=false;l.dc=-5;
  for(int i=0;i<3;++i){++l.sequencia;atualizarAtividadeCorrente(l,millis());}
  assert(atividadeCorrente==1);
+ // Pausa de 30 ms: descarta janela incompleta, nao publica RMS invalido.
+ leituraCorrente=LeituraCorrente{};pedidoCalibracao=true;
+ tick=samples=0;inserirPausa=true;pausaFeita=false;
+ try{tarefaSensorCorrente(nullptr);}catch(const std::runtime_error&){}
+ assert(leituraCorrente.descartadas==1&&leituraCorrente.sequencia==1);
+ assert(correnteValida(leituraCorrente,millis()));
+ assert(!correnteValida(leituraCorrente,leituraCorrente.instante+4000));
+ // Depois da pausa, uma janela completa volta a acompanhar a corrente.
+ leituraCorrente=LeituraCorrente{};pedidoCalibracao=true;
+ tick=samples=0;pausaFeita=false;pararEm=4000;
+ try{tarefaSensorCorrente(nullptr);}catch(const std::runtime_error&){}
+ assert(leituraCorrente.descartadas==1&&leituraCorrente.sequencia>=2);
+ assert(fabsf(leituraCorrente.ac-10)<.01&&correnteValida(leituraCorrente,millis()));
  puts("OK: tarefa RMS AC/DC, calibracao, janelas distintas, histerese, ruido, saturacao e amostragem.");
 }
 '''
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
     cpp=Path(directory)/"corrente.cpp";exe=Path(directory)/"corrente.exe"
-    cpp.write_text(stub+struct+task+logic+tests,encoding="utf-8")
+    cpp.write_text(stub+struct+'LeituraCorrente copiarCorrente(){return leituraCorrente;}\n'+task+logic+tests,encoding="utf-8")
     subprocess.run([os.environ.get("CXX","g++"),"-std=c++17",str(cpp),"-o",str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
