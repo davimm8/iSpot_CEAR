@@ -9,6 +9,7 @@ src=(root/"arduino/MonitorVagaCNN/MonitorVagaCNN.ino").read_text(encoding="utf-8
 struct=src[src.index("struct LeituraCorrente {"):src.index("struct AvisoTelegram {")]
 task_start=src.index("void tarefaSensorCorrente(void *) {")
 task=src[task_start:src.index("LeituraCorrente copiarCorrente() {",task_start)]
+scheduler=src.split('// SENSOR_AGENDAMENTO_BEGIN',1)[1].split('// SENSOR_AGENDAMENTO_END',1)[0]
 logic=src.split("// CORRENTE_LOGICA_BEGIN:",1)[1].split("\n",1)[1].split("// CORRENTE_LOGICA_END",1)[0]
 stub=r'''
 #include <cstdint>
@@ -16,6 +17,7 @@ stub=r'''
 #include <cassert>
 #include <cstdio>
 #include <stdexcept>
+#include <atomic>
 using std::isfinite;
 using TickType_t=uint32_t;
 using portMUX_TYPE=int;
@@ -34,6 +36,8 @@ constexpr float PASSAGENS=1, MV_POR_A=3.125f;
 TickType_t xTaskGetTickCount(){return tick;}
 TickType_t pdMS_TO_TICKS(unsigned n){return n;}
 void vTaskDelayUntil(TickType_t *t,TickType_t p){*t+=p;if(inserirPausa&&!pausaFeita&&samples==2500){*t+=30;pausaFeita=true;}tick=*t;}
+unsigned bloqueios=0;
+void vTaskDelay(TickType_t p){tick+=p;++bloqueios;}
 uint32_t millis(){return tick;}
 uint32_t micros(){return tick*1000;}
 float analogReadMilliVolts(int){
@@ -45,6 +49,15 @@ float analogReadMilliVolts(int){
 '''
 tests=r'''
 int main(){
+ // Mesmo com ADC atrasado em todos os ciclos, sempre cede CPU ao loop.
+ TickType_t ref=0;tick=10;aguardarAmostraCorrente(ref,1);
+ assert(bloqueios==1&&tick==11&&ref==11);
+ for(unsigned k=0;k<20;k++){tick+=2;aguardarAmostraCorrente(ref,1);}
+ assert(bloqueios==21&&sensorCessoes==21);
+ unsigned antes=bloqueios;aguardarAmostraCorrente(ref,1);
+ assert(bloqueios==antes&&tick==ref); // Ritmo normal: delayUntil.
+ ref=UINT32_MAX;tick=0;aguardarAmostraCorrente(ref,1);assert(bloqueios==antes+1);
+ tick=0;
  sensorTarefaOk=true;pedidoCalibracao=true;
  try{tarefaSensorCorrente(nullptr);}catch(const std::runtime_error&){}
  auto l=leituraCorrente;
@@ -89,6 +102,6 @@ int main(){
 '''
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
     cpp=Path(directory)/"corrente.cpp";exe=Path(directory)/"corrente.exe"
-    cpp.write_text(stub+struct+'LeituraCorrente copiarCorrente(){return leituraCorrente;}\n'+task+logic+tests,encoding="utf-8")
+    cpp.write_text(stub+struct+'LeituraCorrente copiarCorrente(){return leituraCorrente;}\n'+scheduler+task+logic+tests,encoding="utf-8")
     subprocess.run([os.environ.get("CXX","g++"),"-std=c++17",str(cpp),"-o",str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

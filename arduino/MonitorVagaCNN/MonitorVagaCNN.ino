@@ -201,6 +201,8 @@ std::atomic<const char *> etapa{"inicializando"};
 String tokenPainel;
 bool nvsOK=false;
 uint32_t inicioCNN=0; // Somente a tarefa de camera usa o prazo de inferencia.
+std::atomic<uint32_t> capturasIniciadas{0},capturasFalhas{0},capturaInicio{0};
+uint32_t loopMaiorIntervalo=0,painelMaiorAtendimento=0;
 // Controle em RAM: reiniciar a ESP desabilita a coleta. Arquivos ficam no PC.
 bool coletaAtiva=false, coletorVisto=false;
 uint32_t coletaIntervalo=240, coletorUltimo=0;
@@ -228,6 +230,7 @@ struct CalibracaoCorrenteSalva {
 };
 uint32_t calibracaoSalvaId=0;
 bool falhaSalvarCalibracao=false;
+std::atomic<uint32_t> sensorAdcMaxUs{0},sensorCessoes{0},sensorAdcLeituras{0};
 
 struct AvisoTelegram {
     uint8_t *foto=nullptr;
@@ -326,6 +329,7 @@ void paginaExportacaoHistorico();
 
 void iniciarSensorCorrente();
 void tarefaSensorCorrente(void *);
+void aguardarAmostraCorrente(TickType_t &referencia,TickType_t periodo);
 LeituraCorrente copiarCorrente();
 void solicitarCalibracaoCorrente();
 bool correnteValida(const LeituraCorrente &l,uint32_t agora);
@@ -433,10 +437,17 @@ void setup() {
 // 5. LOOP: coordena; download, JPEG e CNN executam na tarefa de trabalho.
 void loop() {
     uint32_t agora=millis();
+    static uint32_t anterior=0;
+    if(anterior && agora-anterior>loopMaiorIntervalo)loopMaiorIntervalo=agora-anterior;
+    anterior=agora;
     if(pronto) {
         manterWifi(agora);
+        // Dispara a camera antes de atender um cliente potencialmente lento.
+        agendarCaptura(millis());
+        uint32_t inicioPainel=millis();
         servidor.handleClient();
-        agendarCaptura(agora);
+        uint32_t tempoPainel=millis()-inicioPainel;
+        if(tempoPainel>painelMaiorAtendimento)painelMaiorAtendimento=tempoPainel;
         atualizarCorrente(millis());
         atualizarHistorico();
         atualizarTelegramCNN(millis());
@@ -526,6 +537,12 @@ void informarSerial(uint32_t agora) {
     CONSOLE.printf("[CNN] etapa=%s wifi=%s modelo=%s heap=%u psram=%u\n",etapa.load(),
         WiFi.status()==WL_CONNECTED?"conectado":"desconectado",modeloOK?modelo::ID:"nao_habilitado",
         (unsigned)ESP.getFreeHeap(),(unsigned)ESP.getFreePsram());
+    CONSOLE.printf("[DIAG] capturas=%lu falhas=%lu ocupada=%d em_captura_ms=%lu auth_bloqueada=%d loop_max_ms=%lu painel_max_ms=%lu adc_max_us=%lu cessoes_sensor=%lu adc_leituras=%lu rssi=%d\n",
+        (unsigned long)capturasIniciadas.load(),(unsigned long)capturasFalhas.load(),(int)ocupado.load(),
+        (unsigned long)(ocupado?millis()-capturaInicio.load():0),(int)autenticacaoBloqueada.load(),
+        (unsigned long)loopMaiorIntervalo,(unsigned long)painelMaiorAtendimento,
+        (unsigned long)sensorAdcMaxUs.load(),(unsigned long)sensorCessoes.load(),
+        (unsigned long)sensorAdcLeituras.load(),WiFi.RSSI());
 }
 void resetarFiltro(){filtro.candidato=Estado::Inconclusiva;filtro.contagem=0;}
 Estado confirmar(Estado e) {
@@ -534,6 +551,7 @@ Estado confirmar(Estado e) {
     return filtro.contagem>=CONFIRMACOES?e:Estado::Inconclusiva;
 }
 void falhar(const char *motivo) {
+    ++capturasFalhas;
     ultimaFalha=millis();falhaRecente=true;
     resetarFiltro();xSemaphoreTake(mutexDados,portMAX_DELAY);
     situacao.estado=Estado::Inconclusiva;situacao.motivo=motivo;situacao.amostraValida=false;
@@ -549,7 +567,7 @@ void tarefaCamera(void *) {
             fabsf(p-modelo::teste_probabilidade)<0.001f;
         modeloOK=ok;CONSOLE.printf("[MODELO] autoteste=%s\n",ok?"ok":"falhou");
     }
-    for(;;){ulTaskNotifyTake(pdTRUE,portMAX_DELAY);capturarEAnalisar();ocupado=false;}
+    for(;;){ulTaskNotifyTake(pdTRUE,portMAX_DELAY);capturaInicio=millis();++capturasIniciadas;capturarEAnalisar();ocupado=false;}
 }
 int receberBloco(JPEGDRAW *b) {
     auto &d=*(Decodificacao *)b->pUser;
@@ -673,6 +691,18 @@ void servirStatus() {
     cJSON_AddNumberToObject(j,"age_ms",millis()-s.recebidoEm);
     cJSON_AddNumberToObject(j,"download_ms",s.downloadMs);cJSON_AddNumberToObject(j,"decode_ms",s.decodeMs);
     cJSON_AddNumberToObject(j,"inference_ms",s.inferenciaMs);cJSON_AddNumberToObject(j,"free_psram",ESP.getFreePsram());
+    cJSON *diag=cJSON_AddObjectToObject(j,"diagnostico");
+    if(diag){
+        cJSON_AddNumberToObject(diag,"capturas_iniciadas",capturasIniciadas.load());
+        cJSON_AddNumberToObject(diag,"capturas_falhas",capturasFalhas.load());
+        cJSON_AddBoolToObject(diag,"camera_ocupada",ocupado.load());
+        cJSON_AddBoolToObject(diag,"autenticacao_bloqueada",autenticacaoBloqueada.load());
+        cJSON_AddNumberToObject(diag,"loop_max_ms",loopMaiorIntervalo);
+        cJSON_AddNumberToObject(diag,"painel_max_ms",painelMaiorAtendimento);
+        cJSON_AddNumberToObject(diag,"adc_max_us",sensorAdcMaxUs.load());
+        cJSON_AddNumberToObject(diag,"cessoes_sensor",sensorCessoes.load());
+        cJSON_AddNumberToObject(diag,"rssi_dbm",WiFi.RSSI());
+    }
     cJSON *r=cJSON_AddObjectToObject(j,"roi");cJSON_AddNumberToObject(r,"x",s.roi.x);cJSON_AddNumberToObject(r,"y",s.roi.y);cJSON_AddNumberToObject(r,"w",s.roi.w);cJSON_AddNumberToObject(r,"h",s.roi.h);
     char *body=cJSON_PrintUnformatted(j);cJSON_Delete(j);if(!body){servidor.send(503);return;}
     servidor.sendHeader("Cache-Control","no-store");servidor.send(200,"application/json",body);free(body);
@@ -1836,6 +1866,16 @@ void tarefaTelegramCNN(void *) {
     }
 }
 
+// SENSOR_AGENDAMENTO_BEGIN
+void aguardarAmostraCorrente(TickType_t &referencia,TickType_t periodo){
+    TickType_t agora=xTaskGetTickCount();
+    if(TickType_t(agora-referencia)>=periodo){
+        // Deadline perdido: vTaskDelayUntil sozinho pode retornar sem bloquear.
+        // Cede um tick de verdade para o loop/painel, em vez de tentar recuperar amostras.
+        ++sensorCessoes;vTaskDelay(periodo);referencia=xTaskGetTickCount();
+    }else vTaskDelayUntil(&referencia,periodo);
+}
+// SENSOR_AGENDAMENTO_END
 // Corrente: aquisicao independente da camera e da rede.
 void tarefaSensorCorrente(void *) {
   TickType_t referencia = xTaskGetTickCount();
@@ -1847,9 +1887,7 @@ void tarefaSensorCorrente(void *) {
   bool foraFaixa = false;
   uint32_t maiorIntervaloUs=0;
   for (;;) {
-    vTaskDelayUntil(&referencia, periodo);
-    TickType_t agoraTick = xTaskGetTickCount();
-    if (TickType_t(agoraTick - referencia) >= periodo) referencia = agoraTick;
+    aguardarAmostraCorrente(referencia,periodo);
     bool calibrar;
     portENTER_CRITICAL(&travaCorrente);
     calibrar = pedidoCalibracao;
@@ -1881,7 +1919,11 @@ void tarefaSensorCorrente(void *) {
       if(intervalo>maiorIntervaloUs)maiorIntervaloUs=intervalo;
     }
     anteriorUs = agoraUs;
+    uint32_t inicioAdc=micros();
     float mv = analogReadMilliVolts(PIN_SENSOR);
+    uint32_t tempoAdc=micros()-inicioAdc;
+    if(tempoAdc>sensorAdcMaxUs.load())sensorAdcMaxUs=tempoAdc;
+    ++sensorAdcLeituras;
     foraFaixa |= mv < 200 || mv > 3000;
     if (local.calibrado) {
       // Faixa indicada pelo datasheet: +/- 240 A, para esta versao de 200 A.

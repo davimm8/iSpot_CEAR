@@ -108,6 +108,48 @@ a mensagem informa ocupação com consumo inconclusivo.
 
 ## Validação e roteiro na placa
 
+### Diagnóstico de câmera lenta e agendamento (05/11/2026)
+
+A fotografia do painel é uma captura manual: carrega ao abrir a página e ao
+clicar em Atualizar foto. Uma foto imóvel não prova que parou a aquisição;
+acompanhe o contador quadro/frame ou as linhas `[DECISAO]`.
+
+O sensor permanece no core 1, prioridade 2, e a câmera no core 0, prioridade 1.
+Telegram e histórico continuam sem afinidade fixa. Ao perder o período de 1 ms,
+o sensor agora executa um bloqueio real de pelo menos um tick; não tenta recuperar
+o atraso em ciclos sem espera que podem privar o loop (prioridade menor) de CPU.
+Em cadência normal, continua usando delayUntil. Se ADC/rede demorarem demais, a
+taxa medida poderá cair e continuará sujeita aos critérios de validade.
+A captura é agendada antes do atendimento HTTP, evitando que um cliente lento
+adie o disparo que já estava devido.
+
+A linha `[DIAG]` sai a cada dez segundos, se o loop estiver executando:
+
+- `capturas`: tentativas iniciadas na tarefa da câmera, não fotos publicadas.
+- `falhas`: falhas comunicadas pela captura; consulte a etapa/motivo.
+- `ocupada` / `em_captura_ms`: tarefa de câmera em andamento e sua duração.
+- `auth_bloqueada`: acesso interrompido após rejeição de autenticação.
+- `loop_max_ms`: maior intervalo entre passagens do loop desde o boot.
+- `painel_max_ms`: maior duração do atendimento HTTP desde o boot, incluindo
+  eventuais preempções; não representa utilização de CPU.
+- `adc_max_us`: maior duração de uma chamada de leitura ADC desde o boot.
+- `cessoes_sensor`: quantidade de esperas explícitas após perder o prazo.
+- `adc_leituras`: quantidade de leituras ADC efetuadas.
+- `rssi`: sinal Wi-Fi em dBm.
+
+Parte desses dados também aparece em `diagnostico` no JSON do painel.
+Compare incrementos entre linhas: máximos são acumulados e um pico isolado
+não prova congestionamento persistente. A condição de falta de cessão foi
+reproduzida em teste de agendamento; ainda não foi comprovada como causa de
+lentidão nesta placa. O GPIO16 é ADC2; afinidade de núcleo não elimina o
+compartilhamento de recursos de hardware com Wi-Fi.
+
+Para ensaio: observe o contador por um minuto com painel aberto, depois feche
+o painel e acompanhe o Serial por um minuto. Se o contador cresce mas a foto
+não muda, verifique Atualizar foto. Se tentativas param, verifique bloqueio de
+autenticação, Wi-Fi, ocupada e atraso do loop. Tentativas crescendo com falhas
+apontam para captura/transporte; os tempos e motivos indicam a próxima análise.
+
 Desde 05/11/2026, a corrente usa `/api/corrente/status`, uma rota leve sem o
 mutex da imagem, consultada uma vez por segundo, sem requisições sobrepostas.
 Uma falha no status geral da câmera não limpa a corrente. Uma falha HTTP breve

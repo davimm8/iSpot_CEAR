@@ -12,6 +12,7 @@ stub=r'''
 #include <cassert>
 #include <cstdio>
 #include <vector>
+#include <atomic>
 using std::isfinite;
 constexpr uint8_t PIN_SENSOR=16;constexpr float MV_POR_A=3.125f;
 using portMUX_TYPE=int;
