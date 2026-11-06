@@ -128,3 +128,25 @@ associacao da foto, imagem antiga, troca de quadro durante copia e falta de memo
 Requer Python e um compilador C++17 (g++ no PATH ou caminho na variavel CXX).
 
 Backup anterior: MonitorVagaCNN_antes_telegram.txt.
+
+## Diagnóstico no painel
+
+A seção Mensagens do Telegram contém uma tabela com ✓ (satisfeita) e ✕
+(pendente). Os indicadores de candidato, novidade e estabilidade vêm da própria
+rotina que decide o envio, sem criar outro temporizador no navegador.
+A atualização acompanha `/api/status`, aproximadamente a cada dois segundos.
+
+A tabela mostra configuração, tarefa disponível, modelo, Wi-Fi, relógio,
+permissão do formato, confirmação visual, novidade, tempo de estabilidade e
+liberação de tentativa. A estabilidade reinicia ao mudar ocupação, consumo ou
+geração da região. Os tempos são os usados pelo firmware: 10 s ocupada,
+60 s livre e 120 s inconclusiva (somente formato teste).
+
+Depois da entrega, “Existe novidade” fica pendente até outra mudança relevante;
+durante o envio, “Nova tentativa” pode ficar pendente. Isso não indica defeito.
+O texto abaixo da tabela informa preparação e etapa do transporte. Uma
+configuração preenchida não comprova credenciais válidas, e Wi-Fi conectado
+não comprova acesso à Internet. A confirmação final é a resposta do Telegram.
+Corrente inconclusiva não bloqueia, sozinha, a notificação visual.
+Sem comunicação recente com o painel, a tabela é removida para não apresentar
+indicadores antigos como atuais. Nenhuma credencial é incluída no diagnóstico.

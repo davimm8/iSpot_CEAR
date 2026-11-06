@@ -252,6 +252,12 @@ bool telegramFormatoTeste=false; // Preferencia persistente; deduplicacao soment
 std::atomic<uint32_t> tgGeracaoEntregue{0};
 std::atomic<const char *> tgEtapa{"desabilitado"};
 bool tgPronto=false;
+// Diagnostico preenchido pela propria decisao de envio, no loop.
+struct DiagnosticoTelegram {
+    bool avaliado=false,permitido=false,confirmado=false,novo=false,estavel=false,liberado=false;
+    uint32_t decorrido=0,minimo=0;
+    const char *preparo="Aguardando avaliação";
+} tgDiagnostico;
 struct RespostaTelegram { char dados[4096]={};size_t usados=0;bool overflow=false;uint32_t inicio=0; };
 
 // Historico: calendario UTC-3, 90 dias incluindo hoje, sem fotografias.
@@ -688,6 +694,23 @@ void servirStatus() {
     cJSON_AddNumberToObject(j,"telegram_ok",tgOk.load());
     cJSON_AddNumberToObject(j,"telegram_erros",tgErros.load());
     cJSON_AddBoolToObject(j,"telegram_pendente",tgOcupado.load());
+    cJSON *tg=cJSON_AddObjectToObject(j,"telegram_condicoes");
+    if(tg){
+        cJSON_AddBoolToObject(tg,"configurado",telegramConfigurado());
+        cJSON_AddBoolToObject(tg,"servico",tgPronto && !tgBloqueado);
+        cJSON_AddBoolToObject(tg,"modelo",modeloOK && LIBERAR_CLASSIFICACAO);
+        cJSON_AddBoolToObject(tg,"wifi",WiFi.status()==WL_CONNECTED);
+        cJSON_AddBoolToObject(tg,"horario",time(nullptr)>=1700000000);
+        cJSON_AddBoolToObject(tg,"avaliado",tgDiagnostico.avaliado);
+        cJSON_AddBoolToObject(tg,"permitido",tgDiagnostico.permitido);
+        cJSON_AddBoolToObject(tg,"confirmado",tgDiagnostico.confirmado);
+        cJSON_AddBoolToObject(tg,"novo",tgDiagnostico.novo);
+        cJSON_AddBoolToObject(tg,"estavel",tgDiagnostico.estavel);
+        cJSON_AddBoolToObject(tg,"liberado",tgDiagnostico.liberado);
+        cJSON_AddNumberToObject(tg,"decorrido_ms",tgDiagnostico.decorrido);
+        cJSON_AddNumberToObject(tg,"minimo_ms",tgDiagnostico.minimo);
+        cJSON_AddStringToObject(tg,"preparo",tgDiagnostico.preparo);
+    }
     cJSON_AddNumberToObject(j,"age_ms",millis()-s.recebidoEm);
     cJSON_AddNumberToObject(j,"download_ms",s.downloadMs);cJSON_AddNumberToObject(j,"decode_ms",s.decodeMs);
     cJSON_AddNumberToObject(j,"inference_ms",s.inferenciaMs);cJSON_AddNumberToObject(j,"free_psram",ESP.getFreePsram());
@@ -883,7 +906,12 @@ summary{cursor:pointer;font-weight:600}.statusline{overflow-wrap:anywhere}
 <label for="telegramFormato">Formato dos próximos avisos</label>
 <select id="telegramFormato"><option value="padrao">Padrão · foto, estado, horário e consumo</option><option value="teste">Teste · diagnóstico completo</option></select>
 <p class="helper">Padrão não envia vagas inconclusivas. Teste inclui motivo, quadro, pontuação, modelo e região. A escolha fica salva após reiniciar.</p>
-<button id="telegramAplicar">Salvar formato</button><p id="telegramMensagem" role="status"></p></section>
+<button id="telegramAplicar">Salvar formato</button><p id="telegramMensagem" role="status"></p>
+<h3>Condições para enviar</h3>
+<p>✓ satisfeita · ✕ pendente. Durante um envio ou após uma entrega, é normal não haver um novo aviso liberado.</p>
+<table style="width:100%;text-align:left;border-collapse:collapse"><thead><tr><th>Condição</th><th>Status</th><th>Detalhe</th></tr></thead><tbody id="telegramCondicoes"></tbody></table>
+<p id="telegramPreparo" role="status">Aguardando diagnóstico.</p>
+<small>Corrente inconclusiva não impede, por si só, o envio da ocupação. Conexão Wi-Fi não garante acesso ao Telegram; a entrega depende da resposta do serviço.</small></section>
 <section class="card section" id="historicoSection"><h2>Histórico · últimos 90 dias</h2>
 <p class="muted">Mudanças conclusivas de ocupação e consumo, continuidade e interrupções. Sem fotografias. Datas no fuso UTC−3.</p>
 <p id="historicoInfo" role="status">Aguardando armazenamento.</p>
@@ -1007,7 +1035,34 @@ function mostrarCorrente(l){
     if(historicoCorrente.length>120)historicoCorrente.shift();desenharGrafico();
   }
 }
+// TELEGRAM_TABELA_BEGIN
+function mostrarCondicoesTelegram(s){
+  const c=s.telegram_condicoes,corpo=el('telegramCondicoes');corpo.replaceChildren();
+  if(!c){el('telegramPreparo').textContent='Diagnóstico indisponível.';return}
+  const aval=c.avaliado,tempo=c.minimo_ms?Math.min(c.decorrido_ms,c.minimo_ms)/1000:0;
+  const linhas=[
+    ['Bot e grupo configurados',c.configurado,'Verifica preenchimento; credenciais são validadas no envio.'],
+    ['Serviço de envio disponível',c.servico,'Tarefa iniciada e sem bloqueio por erro permanente.'],
+    ['Modelo CNN habilitado',c.modelo,'Modelo carregado e classificação liberada.'],
+    ['Wi-Fi conectado',c.wifi,'Necessário para transmitir.'],
+    ['Relógio sincronizado',c.horario,'Necessário para o transporte HTTPS.'],
+    ['Estado permitido pelo formato',aval&&c.permitido,s.telegram_formato==='teste'?'Teste aceita inconclusiva.':'Padrão exige vaga livre ou ocupada com imagem válida e recente.'],
+    ['Confirmação visual concluída',aval&&c.confirmado,'Não pode estar na etapa confirmando_quadros; no teste, ausência de imagem pode gerar aviso inconclusivo.'],
+    ['Existe novidade para comunicar',aval&&c.novo,'Mudança de estado/contexto ou duração completa encerrada ainda não enviada.'],
+    ['Tempo de estabilidade cumprido',aval&&c.estavel,c.minimo_ms?tempo.toFixed(1)+' / '+(c.minimo_ms/1000)+' s; reinicia ao mudar vaga, consumo ou região.':'Aguardando candidato permitido.'],
+    ['Nova tentativa liberada',aval&&c.liberado,'Sem envio em andamento, revisão ainda não concluída e intervalo mínimo de 2 s entre preparações.']
+  ];
+  for(const [nome,ok,detalhe] of linhas){
+    const tr=document.createElement('tr');
+    for(const texto of [nome,ok?'✓':'✕',detalhe]){const td=document.createElement('td');td.textContent=texto;td.style.padding='8px 4px';tr.appendChild(td)}
+    tr.children[1].style.color=ok?'#5be6b0':'#ffd68b';
+    tr.children[1].setAttribute('aria-label',ok?'Satisfeita':'Pendente');corpo.appendChild(tr);
+  }
+  el('telegramPreparo').textContent=(s.telegram_pendente?'Aviso na fila ou em processamento. ':c.preparo+'. ')+'Transporte: '+s.telegram+' · entregas confirmadas: '+s.telegram_ok;
+}
+// TELEGRAM_TABELA_END
 function mostrarResumo(s){
+  mostrarCondicoesTelegram(s);
   mostrarHistorico(s.historico);
   if(!formatoInicializado&&s.telegram_formato){el('telegramFormato').value=s.telegram_formato;formatoInicializado=true}
   el('vagaEstado').textContent=({livre:'Livre',ocupada:'Ocupada',inconclusiva:'Inconclusiva'})[s.state]||'Inconclusiva';
@@ -1017,6 +1072,8 @@ function mostrarResumo(s){
   el('telegramDetalhe').textContent=s.telegram_ok+' entregas · '+s.telegram_erros+' erros · '+s.telegram;
 }
 function semComunicacao(mensagem){
+  el('telegramCondicoes').replaceChildren();
+  el('telegramPreparo').textContent='Sem diagnóstico recente. Aguardando comunicação com a ESP32.';
   // Uma falha do status da camera nao invalida a rota independente do sensor.
   el('connection').textContent=mensagem;
   for(const k of ['vagaEstado','telegramEstado'])el(k).textContent='Sem atualização';
@@ -1695,6 +1752,7 @@ void iniciarTelegramCNN() {
     tgPronto=true;tgEtapa="aguardando_estado";
 }
 void atualizarTelegramCNN(uint32_t agora) {
+    tgDiagnostico=DiagnosticoTelegram{};
     if(!tgPronto || tgBloqueado || !modeloOK || !LIBERAR_CLASSIFICACAO)return;
     static bool temCandidato=false;static Estado candidato=Estado::Inconclusiva;
     static uint32_t inicio=0,geracao=0,tentativa=0;
@@ -1708,6 +1766,10 @@ void atualizarTelegramCNN(uint32_t agora) {
         agora-s.diferenteEm<=OBSOLETO_MS && WiFi.status()==WL_CONNECTED;
     Estado estado=visual?s.estado:Estado::Inconclusiva;
     const char *motivo=visual?s.motivo:"sem_imagem_atual_valida";
+    tgDiagnostico.avaliado=true;
+    tgDiagnostico.permitido=telegramFormatoTeste || estado!=Estado::Inconclusiva;
+    tgDiagnostico.confirmado=!(visual && !strcmp(s.motivo,"confirmando_quadros"));
+    tgDiagnostico.preparo="Aguardando condições abaixo";
     if(!telegramFormatoTeste && estado==Estado::Inconclusiva){
         if(temCandidato)++tgRevisao;
         temCandidato=false;return;
@@ -1730,25 +1792,29 @@ void atualizarTelegramCNN(uint32_t agora) {
     const uint32_t revisao=tgRevisao.load();
     bool intervaloEncerrado=(!duracaoOcupacao.parcial && duracaoOcupacao.id!=duracaoOcupacaoEnviada)||
         (!duracaoConsumo.parcial && duracaoConsumo.id!=duracaoConsumoEnviada);
-    if(!intervaloEncerrado && tgEstadoEntregue==(int)estado && tgContextoEntregue==contexto &&
-        (consumo<0 || tgConsumoEntregue==consumo))return;
+    tgDiagnostico.novo=intervaloEncerrado || !(tgEstadoEntregue==(int)estado && tgContextoEntregue==contexto &&
+        (consumo<0 || tgConsumoEntregue==consumo));
     uint32_t minimo=estado==Estado::Inconclusiva?TG_INCONCLUSIVO_MS:
         estado==Estado::Livre?TG_LIVRE_MS:TG_ESTAVEL_MS;
+    tgDiagnostico.minimo=minimo;tgDiagnostico.decorrido=agora-inicio;
+    tgDiagnostico.estavel=agora-inicio>=minimo;
+    tgDiagnostico.liberado=tgConcluido!=revisao && !tgOcupado && agora-tentativa>=2000;
+    if(!tgDiagnostico.novo){tgDiagnostico.preparo="Estado já comunicado; aguardando mudança ou duração encerrada";return;}
     if(agora-inicio<minimo || tgConcluido==revisao || tgOcupado || agora-tentativa<2000)return;
     tentativa=agora;
     bool livre=false;if(!tgOcupado.compare_exchange_strong(livre,true))return;
     AvisoTelegram a{};a.criado=agora;a.revisao=revisao;a.estado=estado;a.geracao=s.geracao;a.consumo=consumo;
     a.contexto=contexto;
     if(visual){
-        if(!s.jpegBytes || s.jpegBytes>JPEG_CAP){tgOcupado=false;return;}
+        if(!s.jpegBytes || s.jpegBytes>JPEG_CAP){tgDiagnostico.preparo="JPEG indisponível ou acima do limite";tgOcupado=false;return;}
         a.foto=(uint8_t*)heap_caps_malloc(s.jpegBytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-        if(!a.foto){tgEtapa="sem_memoria_foto";tgOcupado=false;return;}
-        if(xSemaphoreTake(mutexDados,0)!=pdTRUE){free(a.foto);tgOcupado=false;return;}
+        if(!a.foto){tgDiagnostico.preparo="Sem memória para copiar a foto";tgEtapa="sem_memoria_foto";tgOcupado=false;return;}
+        if(xSemaphoreTake(mutexDados,0)!=pdTRUE){tgDiagnostico.preparo="Aguardando acesso à foto";free(a.foto);tgOcupado=false;return;}
         bool corresponde=s.quadro==situacao.quadro && s.geracao==situacao.geracao &&
             situacao.amostraValida && s.estado==situacao.estado;
         if(corresponde){memcpy(a.foto,fotoPainel,s.jpegBytes);a.tamanho=s.jpegBytes;}
         xSemaphoreGive(mutexDados);
-        if(!corresponde){free(a.foto);tgOcupado=false;return;}
+        if(!corresponde){tgDiagnostico.preparo="Foto mudou durante a cópia; aguardando nova tentativa";free(a.foto);tgOcupado=false;return;}
     }
     char data[48]="horario nao sincronizado";
     time_t instante=visual?s.instante:time(nullptr);
@@ -1763,7 +1829,8 @@ void atualizarTelegramCNN(uint32_t agora) {
         snprintf(a.texto,sizeof(a.texto),"Vaga: %s\n%s\nConsumo: %s",nomeEstado(estado),data,circuito);
     }
     anexarDuracoesTelegram(a);
-    if(xQueueSend(filaAvisos,&a,0)!=pdTRUE){free(a.foto);tgOcupado=false;return;}
+    if(xQueueSend(filaAvisos,&a,0)!=pdTRUE){tgDiagnostico.preparo="Fila indisponível";free(a.foto);tgOcupado=false;return;}
+    tgDiagnostico.preparo="Aviso preparado e colocado na fila";
     tgEtapa="aviso_na_fila";
 }
 esp_err_t respostaTelegramCNN(esp_http_client_event_t *e) {

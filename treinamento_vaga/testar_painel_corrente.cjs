@@ -7,7 +7,7 @@ const error=src.slice(src.indexOf('function semComunicacao(mensagem)'),src.index
 let now=10000,timers=[],fail=false;
 const elements={};
 function element(id){return elements[id]??=( {value:id==='scale'?'32':'',textContent:'',style:{},disabled:false,
- classList:{remove(){},toggle(){}},clientWidth:600,getContext:()=>new Proxy({}, {get:()=>()=>{}})} );}
+ replaceChildren(){},classList:{remove(){},toggle(){}},clientWidth:600,getContext:()=>new Proxy({}, {get:()=>()=>{}})} );}
 const sample={valida:true,calibrando:false,idade_ms:100,sequencia:1,modo:'ac',estado:'consumo_detectado',motivo:'medicao_disponivel',ac_a:10,dc_a:0,total_a:10,mv:2500,zero_mv:2500,ruido_a:0,hz:1000,limiar_a:1,limiar_efetivo_a:1,calibracao_salva:true,janelas_descartadas:0};
 const sandbox={document:{getElementById:element},window:{devicePixelRatio:1},Date:{now:()=>now},AbortController,
  setTimeout:(f,ms)=>{timers.push(ms);return timers.length},clearTimeout(){},

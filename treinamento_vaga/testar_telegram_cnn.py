@@ -9,6 +9,7 @@ source = (ROOT / "arduino/MonitorVagaCNN/MonitorVagaCNN.ino").read_text(encoding
 begin = source.index("void atualizarTelegramCNN(uint32_t agora) {")
 end = source.index("esp_err_t respostaTelegramCNN(", begin)
 routine = source[begin:end]
+diagnostico=source[source.index('struct DiagnosticoTelegram {'):source.index('struct RespostaTelegram {')]
 ack_start = source.index("void registrarAvisoTelegram(const AvisoTelegram &a) {")
 ack = source[ack_start:source.index("bool telegramConfigurado()",ack_start)]
 duration_defs=source[source.index('struct DuracaoEncerrada {'):source.index('IntervaloObservado intervaloOcupacao')]
@@ -80,12 +81,16 @@ void passo(uint32_t t,bool recente=true) {
 }
 int main(){
  passo(1000);passo(10999);assert(quantidade==0);
+ assert(tgDiagnostico.avaliado && tgDiagnostico.permitido && tgDiagnostico.confirmado);
+ assert(tgDiagnostico.novo && !tgDiagnostico.estavel && tgDiagnostico.decorrido==9999);
  passo(11000);assert(quantidade==1 && enviado.tamanho==4);
  assert(strstr(enviado.texto,"Quadro: 1"));
  fotoPainel[0]=99;assert(enviado.foto[0]==1);entregar();
  passo(30000);assert(quantidade==1);
+ assert(!tgDiagnostico.novo);
  situacao.motivo="confirmando_quadros";passo(31000);passo(45000);
  assert(quantidade==1);
+ assert(!tgDiagnostico.confirmado);
  situacao.motivo="classificacao";situacao.estado=Estado::Livre;
  passo(46000);passo(105999);assert(quantidade==1);
  passo(106000);assert(quantidade==2);entregar();
@@ -139,6 +144,6 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
     cpp = Path(directory) / "telegram.cpp"
     exe = Path(directory) / "telegram.exe"
     duration_globals='DuracaoEncerrada duracaoOcupacao,duracaoConsumo;std::atomic<uint32_t> duracaoOcupacaoEnviada{0},duracaoConsumoEnviada{0};\n'
-    cpp.write_text(stub + duration_defs + duration_globals + duration_fn + ack + routine + tests, encoding="utf-8")
+    cpp.write_text(stub + diagnostico + duration_defs + duration_globals + duration_fn + ack + routine + tests, encoding="utf-8")
     subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", str(cpp), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
