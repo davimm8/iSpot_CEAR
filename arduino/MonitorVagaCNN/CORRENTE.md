@@ -66,14 +66,17 @@ sem corrente só a partir da média da tensão.
   e RMS total do programa recebido. Não há buffer de mil floats.
 - Publicação protegida por seção crítica; o painel não acessa uma janela incompleta.
 - A taxa real, intervalos atrasados, maior intervalo e idade aparecem no JSON.
-  Menos de 700 amostras/s, mais de 5% de intervalos acima de 2 ms,
-  um intervalo acima de 20 ms impedem publicar a janela como leitura válida.
-  A aquisição reinicia a janela após uma pausa longa; uma janela completa com
-  amostragem irregular também é descartada. A última janela válida conserva seu
-  timestamp e permanece utilizável somente enquanto tiver menos de quatro segundos.
-  Falhas prolongadas tornam o consumo inconclusivo. Saturação não é ocultada;
-  calibração mantém os critérios de rejeição de qualidade anteriores.
-  O contador `janelas_descartadas` permite verificar o efeito de câmera/Wi-Fi/flash.
+  A aquisição completa e publica cada janela, sem reiniciá-la ou descartá-la
+  por atraso, taxa baixa ou intervalo longo. Esses tempos são diagnóstico.
+  `janelas_descartadas` permanece por compatibilidade, agora sem incrementos.
+  Assim como no sketch original, a calibração verifica a faixa elétrica e a
+  média de 2300 a 2700 mV, sem os filtros adicionais de tempo.
+  O RMS continua sendo calculado pelas amostras; uma cadência irregular pode
+  alterar sua exatidão e deve ser comparada com instrumento no ensaio de campo.
+  Uma leitura fora da faixa invalida aquela janela; a próxima janela saudável
+  recupera a medição. Não publica saturação no meio de uma janela interrompida.
+  Para decisões de consumo, leituras com quatro segundos ou mais, saturadas,
+  não calibradas ou não finitas continuam inválidas e não significam corrente zero.
 - AC usa o maior entre o limiar configurado e duas vezes o residual da calibração.
   DC usa o módulo da corrente média e o limiar configurado.
 - Três janelas novas acima do limiar confirmam consumo_detectado.
@@ -85,7 +88,8 @@ sem corrente só a partir da média da tensão.
   O painel reaproveita o tema escuro, ilustração animada e gráfico do original,
   junto das seções de câmera e coleta. A animação acompanha a decisão da ESP;
   o gráfico guarda até 120 janelas distintas recebidas pelo navegador e é
-  limpo ao perder a comunicação. Não mantém um histórico na ESP.
+  preservado ao perder a comunicação, sem acrescentar pontos repetidos.
+  Não mantém esse gráfico na ESP.
   O LED de GPIO2 do sketch original não foi incorporado.
 
 ## Telegram
@@ -119,7 +123,7 @@ Telegram e histórico continuam sem afinidade fixa. Ao perder o período de 1 ms
 o sensor agora executa um bloqueio real de pelo menos um tick; não tenta recuperar
 o atraso em ciclos sem espera que podem privar o loop (prioridade menor) de CPU.
 Em cadência normal, continua usando delayUntil. Se ADC/rede demorarem demais, a
-taxa medida poderá cair e continuará sujeita aos critérios de validade.
+taxa medida poderá cair; os tempos são agora apenas diagnóstico da aquisição.
 A captura é agendada antes do atendimento HTTP, evitando que um cliente lento
 adie o disparo que já estava devido.
 
@@ -153,16 +157,20 @@ apontam para captura/transporte; os tempos e motivos indicam a próxima análise
 Desde 05/11/2026, a corrente usa `/api/corrente/status`, uma rota leve sem o
 mutex da imagem, consultada uma vez por segundo, sem requisições sobrepostas.
 Uma falha no status geral da câmera não limpa a corrente. Uma falha HTTP breve
-na rota do sensor conserva a leitura recente com aviso; após quatro segundos
-de idade da amostra (incluindo transporte), os números são removidos. Ajustar
-a escala não renova a idade. Calibração/saturação continuam suspendendo os valores.
+na rota do sensor conserva a leitura recente com aviso. Após quatro segundos
+de idade da amostra (incluindo transporte), ou em uma janela inválida, mantém
+o último valor válido com a identificação **ÚLTIMA MEDIÇÃO VÁLIDA** e aviso de
+que não representa leitura atual. O estado fica inconclusivo; não confirma
+recarga com esse valor retido. Sem valor anterior, mostra traços.
+Ajustar a escala não renova a idade. Ao recalibrar, limpa os valores anteriores.
 O gráfico não adiciona pontos duplicados para uma mesma janela.
 
-O sketch original consultava a cada segundo e não verificava os mesmos limites
-de qualidade temporal. No integrado, uma janela ruim apagava os números e
-reiniciava o gráfico, assim como qualquer falha do status geral. Estes mecanismos
-explicam como o sintoma podia ocorrer, mas a frequência de descarte e os tempos
-reais precisam ser conferidos no hardware para identificar a causa dominante.
+O sketch original consultava a cada segundo e não descartava janelas por
+qualidade temporal. A simplificação remove esses descartes do integrado.
+Mantém GPIO16, calibração persistente, RMS, três janelas de confirmação,
+histerese e limiar considerando ruído. A causa de leituras fora da faixa não
+foi comprovada em hardware; esta alteração não pretende ocultá-las ou corrigi-las
+por software, mas elimina a interrupção adicional causada pelos descartes.
 
 Os testes de software usam a tarefa de aquisição real com ADC/relógio simulados:
 zero, sinal AC de 10 A RMS com componente DC de 2 A, cálculo RMS, confirmação
@@ -180,7 +188,9 @@ Na placa, conferir:
 4. Acionar/desacionar carga, conferir três janelas, histerese e mensagem.
 5. Desconectar o sinal do sensor: observar comportamento; ADC flutuante
    não é diagnóstico garantido de desconexão.
-6. Reiniciar: ROI e modelo preservados; sensor pede nova calibração.
+6. Reiniciar: ROI, modelo e última calibração válida preservados.
+7. Interromper a comunicação: último número permanece sinalizado, sem novos
+   pontos no gráfico; ao retornar, cada janela válida atualiza o mostrador.
 
 Endpoints novos: POST /api/corrente/config (modo=ac|dc, limiar)
 e POST /api/corrente/calibrar, ambos protegidos pela autenticação do painel

@@ -963,12 +963,16 @@ function desenharGrafico(){
   historicoCorrente.forEach((p,i)=>{const x=8+(p.tempo-inicio)/intervalo*(w-16);i?g.lineTo(x,y(p.valor)):g.moveTo(x,y(p.valor))});g.stroke();
 }
 function limparCorrente(titulo,detalhe){
-  el('hero').classList.remove('active');el('badgeText').textContent='SEM LEITURA VÁLIDA';
+  const manter=ultimaJanela!==null && titulo!=='Calibrando';
+  el('hero').classList.remove('active');el('badgeText').textContent=manter?'ÚLTIMA MEDIÇÃO VÁLIDA':'SEM LEITURA VÁLIDA';
   el('state').textContent=titulo;el('stateDetail').textContent=detalhe;
-  el('current').textContent='—';el('bar').style.width='0%';
-  for(const k of ['dc','ac','total'])el(k).textContent='—';
+  if(manter)el('stateDetail').textContent=detalhe+' Valor mantido da última medição válida; não representa uma leitura atual.';
+  else{
+    el('current').textContent='—';el('bar').style.width='0%';
+    for(const k of ['dc','ac','total'])el(k).textContent='—';
+    historicoCorrente=[];ultimaJanela=null;desenharGrafico();
+  }
   el('consumoEstado').textContent=titulo;el('consumoDetalhe').textContent=detalhe;
-  historicoCorrente=[];ultimaJanela=null;desenharGrafico();
 }
 function motivoSensor(l){
   const motivos={calibre_sem_corrente:'Calibre sem corrente para iniciar.',calibrando_sem_corrente:'Mantenha corrente zero por pelo menos cinco segundos.',amostragem_irregular:'Amostragem irregular; consulte o diagnóstico.',sinal_fora_faixa:'Sinal fora da faixa de medição.',leitura_antiga:'Aguardando leitura recente.',falha_tarefa:'Aquisição indisponível.',calibracao_rejeitada_tensao_ou_amostragem:'Calibração rejeitada; confira tensão e amostragem.',confirmando_janelas:'Aguardando três janelas de confirmação.',medicao_disponivel:'Medição disponível.'};
@@ -1900,18 +1904,7 @@ void tarefaSensorCorrente(void *) {
     }
     if (local.calibrando && millis() - inicioCal < 3000) continue;
     uint32_t agoraUs = micros();
-    // Uma pausa longa nao deve contaminar uma janela inteira de RMS.
-    // Recomece a janela; a ultima leitura publicada conserva seu timestamp.
-    if(n && !local.calibrando && uint32_t(agoraUs-anteriorUs)>20000){
-      ++local.descartadas;
-      portENTER_CRITICAL(&travaCorrente);leituraCorrente.descartadas=local.descartadas;portEXIT_CRITICAL(&travaCorrente);
-      n=0;media=m2=0;atrasos=0;maiorIntervaloUs=0;
-      // Nao esconda saturacao eletrica ja observada.
-      if(foraFaixa){
-        portENTER_CRITICAL(&travaCorrente);leituraCorrente.saturado=true;portEXIT_CRITICAL(&travaCorrente);
-      }
-      foraFaixa=false;
-    }
+    // Completa e publica cada janela. Atrasos sao diagnostico, nao reiniciam o RMS.
     if (!n) primeiroUs = agoraUs;
     else {
       uint32_t intervalo=agoraUs-anteriorUs;
@@ -1936,14 +1929,6 @@ void tarefaSensorCorrente(void *) {
     unsigned alvo = local.calibrando ? N_CALIBRACAO : N_JANELA;
     if (n < alvo) continue;
 
-    float hzJanela=(n-1)*1000000.0/uint32_t(agoraUs-primeiroUs);
-    if(!local.calibrando && !foraFaixa && (hzJanela<700 || atrasos>alvo/20 || maiorIntervaloUs>20000)){
-      ++local.descartadas;
-      portENTER_CRITICAL(&travaCorrente);leituraCorrente.descartadas=local.descartadas;portEXIT_CRITICAL(&travaCorrente);
-      n=0;media=m2=0;atrasos=0;foraFaixa=false;maiorIntervaloUs=0;
-      continue;
-    }
-
     float variancia = float(m2 / n);
     if (variancia < 0) variancia = 0;
     local.mv = media;
@@ -1954,7 +1939,7 @@ void tarefaSensorCorrente(void *) {
     if (local.calibrando) {
       local.zero = media;
       local.ruidoZero = sqrtf(variancia) / MV_POR_A;
-      local.calibrado = !foraFaixa && media >= 2300 && media <= 2700 && local.hz>=700 && atrasos<=alvo/20 && maiorIntervaloUs<=20000;
+      local.calibrado = !foraFaixa && media >= 2300 && media <= 2700;
       local.erroZero = !local.calibrado;
       local.calibrando = false;
       if(local.calibrado)++local.calibracaoId;
@@ -2036,8 +2021,7 @@ void iniciarSensorCorrente() {
 bool correnteValida(const LeituraCorrente &l,uint32_t agora) {
     return sensorTarefaOk && l.sequencia && l.calibrado && !l.calibrando &&
         !l.saturado && agora-l.instante<SENSOR_OBSOLETO_MS &&
-        isfinite(l.ac) && isfinite(l.dc) && l.hz>=700 &&
-        l.atrasos<=N_JANELA/20 && l.maiorIntervaloUs<=20000;
+        isfinite(l.ac) && isfinite(l.dc);
 }
 const char *nomeConsumo(int estado) {
     return estado==1?"consumo_detectado":estado==0?"abaixo_do_limiar":"inconclusivo";

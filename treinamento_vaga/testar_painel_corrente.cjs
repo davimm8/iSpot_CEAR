@@ -20,12 +20,18 @@ vm.createContext(sandbox);vm.runInContext('let correnteInicializada=false;'+ui+p
  fail=true;now+=1000;await sandbox.consultarCorrente();assert.equal(element('current').textContent,'10.00');
  assert.match(element('stateDetail').textContent,/última amostra/);
  now+=1000;sandbox.atualizarEscalaCorrente();assert.equal(element('current').textContent,'10.00');
- now+=2000;sandbox.verificarIdadeCorrente();assert.equal(element('current').textContent,'—');
+ now+=2000;sandbox.verificarIdadeCorrente();assert.equal(element('current').textContent,'10.00');
+ assert.equal(element('badgeText').textContent,'ÚLTIMA MEDIÇÃO VÁLIDA');
+ assert.match(element('stateDetail').textContent,/não representa uma leitura atual/);
  // Recupera imediatamente, sem repetir uma janela no grafico.
  fail=false;sample.sequencia++;sample.ac_a=20;await sandbox.consultarCorrente();
  assert.equal(element('current').textContent,'20.00');
+ sample.valida=false;sample.motivo='sinal_fora_faixa';sample.ac_a=999;
+ await sandbox.consultarCorrente();assert.equal(element('current').textContent,'20.00');
+ assert.equal(element('badgeText').textContent,'ÚLTIMA MEDIÇÃO VÁLIDA');
+ assert.equal(element('state').textContent,'Inconclusivo');
  sample.valida=false;sample.calibrando=true;sample.motivo='calibrando_sem_corrente';
  await sandbox.consultarCorrente();assert.equal(element('current').textContent,'—');
  assert.equal(element('state').textContent,'Calibrando');
- console.log('OK: corrente independente, erro HTTP transitorio, expiracao em 4 s, escala, recuperacao e calibracao.');
+ console.log('OK: corrente independente, retencao sinalizada sem validar leitura antiga/invalida, recuperacao e calibracao.');
 })().catch(e=>{console.error(e);process.exitCode=1});
