@@ -1049,7 +1049,7 @@ function mostrarCondicoesTelegram(s){
     ['Estado permitido pelo formato',aval&&c.permitido,s.telegram_formato==='teste'?'Teste aceita inconclusiva.':'Padrão exige vaga livre ou ocupada com imagem válida e recente.'],
     ['Confirmação visual concluída',aval&&c.confirmado,'Não pode estar na etapa confirmando_quadros; no teste, ausência de imagem pode gerar aviso inconclusivo.'],
     ['Existe novidade para comunicar',aval&&c.novo,'Mudança de estado/contexto ou duração completa encerrada ainda não enviada.'],
-    ['Tempo de estabilidade cumprido',aval&&c.estavel,c.minimo_ms?tempo.toFixed(1)+' / '+(c.minimo_ms/1000)+' s; reinicia ao mudar vaga, consumo ou região.':'Aguardando candidato permitido.'],
+    ['Tempo de estabilidade cumprido',aval&&c.estavel,c.minimo_ms?tempo.toFixed(1)+' / '+(c.minimo_ms/1000)+' s; reinicia ao mudar vaga ou região, nunca pela corrente.':'Aguardando candidato permitido.'],
     ['Nova tentativa liberada',aval&&c.liberado,'Sem envio em andamento, revisão ainda não concluída e intervalo mínimo de 2 s entre preparações.']
   ];
   for(const [nome,ok,detalhe] of linhas){
@@ -1780,13 +1780,18 @@ void atualizarTelegramCNN(uint32_t agora) {
         temCandidato=false;return;
     }
     int consumo=atividadeCorrente;
-    if(!temCandidato || estado!=candidato || geracao!=s.geracao || consumo!=consumoCandidato){
+    if(!temCandidato || estado!=candidato || geracao!=s.geracao){
         consumoCandidato=consumo;
         candidato=estado;geracao=s.geracao;inicio=agora;temCandidato=true;
         ++tgRevisao;
     }
-    if((!duracaoOcupacao.parcial && duracaoOcupacao.id!=duracaoOcupacaoVista)||
-       (!duracaoConsumo.parcial && duracaoConsumo.id!=duracaoConsumoVista)){
+    // Consumo pode gerar um novo aviso, mas nunca reinicia a estabilidade visual
+    // nem cancela um aviso que ja esta sendo transmitido.
+    if(!tgOcupado && consumo>=0 && consumo!=consumoCandidato){
+        consumoCandidato=consumo;++tgRevisao;
+    }
+    if(!tgOcupado && ((!duracaoOcupacao.parcial && duracaoOcupacao.id!=duracaoOcupacaoVista)||
+       (!duracaoConsumo.parcial && duracaoConsumo.id!=duracaoConsumoVista))){
         duracaoOcupacaoVista=duracaoOcupacao.id;duracaoConsumoVista=duracaoConsumo.id;++tgRevisao;
     }
     const uint32_t revisao=tgRevisao.load();
@@ -1823,11 +1828,11 @@ void atualizarTelegramCNN(uint32_t agora) {
         "Vaga: %s\nMotivo: %s\nDecisao: %s\nQuadro: %lu\nPontuacao CNN ocupada: %.4f\nModelo: %s\nROI x/y/w/h: %.4f/%.4f/%.4f/%.4f\nFoto completa usada nesta analise. Estado da bateria nao inferido.",
         nomeEstado(estado),motivo,data,(unsigned long)s.quadro,s.probOcupada,modelo::ID,s.roi.x,s.roi.y,s.roi.w,s.roi.h);
     else snprintf(a.texto,sizeof(a.texto),"Vaga: inconclusiva\nMotivo: %s\nEtapa da camera: %s\nRegistro: %s\nSem foto atual valida. Estado da bateria nao inferido.",motivo,etapa.load(),data);
-    if(telegramFormatoTeste)anexarCorrenteTelegram(a,agora);
-    else {
+    if(!telegramFormatoTeste){
         const char *circuito=consumo==1?"Consumo detectado":consumo==0?"Abaixo do limiar":"Indisponivel";
         snprintf(a.texto,sizeof(a.texto),"Vaga: %s\n%s\nConsumo: %s",nomeEstado(estado),data,circuito);
     }
+    anexarCorrenteTelegram(a,agora);
     anexarDuracoesTelegram(a);
     if(xQueueSend(filaAvisos,&a,0)!=pdTRUE){tgDiagnostico.preparo="Fila indisponível";free(a.foto);tgOcupado=false;return;}
     tgDiagnostico.preparo="Aviso preparado e colocado na fila";
@@ -2182,6 +2187,12 @@ void anexarCorrenteTelegram(AvisoTelegram &a,uint32_t agora) {
     LeituraCorrente l=copiarCorrente();
     agora=millis();
     size_t n=strlen(a.texto);
+    if(!telegramFormatoTeste){
+        if(correnteValida(l,agora))
+            snprintf(a.texto+n,sizeof(a.texto)-n,"\nCorrente %s: %.2f A (na preparacao do aviso).",correnteModoAC?"AC RMS":"DC",correnteModoAC?l.ac:l.dc);
+        else snprintf(a.texto+n,sizeof(a.texto)-n,"\nCorrente: indisponivel (%s).",motivoCorrente(l,agora));
+        return;
+    }
     if(correnteValida(l,agora))
         snprintf(a.texto+n,sizeof(a.texto)-n,"\nCircuito: %s\nCorrente %s: %.2f A; janela de %u ms atras.\nMedicao eletrica proxima ao aviso, nao sincronizada com a foto.",
             nomeConsumo(a.consumo),correnteModoAC?"AC RMS":"DC",correnteModoAC?l.ac:l.dc,agora-l.instante);

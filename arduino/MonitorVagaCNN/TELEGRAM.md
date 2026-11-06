@@ -138,8 +138,8 @@ A atualização acompanha `/api/status`, aproximadamente a cada dois segundos.
 
 A tabela mostra configuração, tarefa disponível, modelo, Wi-Fi, relógio,
 permissão do formato, confirmação visual, novidade, tempo de estabilidade e
-liberação de tentativa. A estabilidade reinicia ao mudar ocupação, consumo ou
-geração da região. Os tempos são os usados pelo firmware: 10 s ocupada,
+liberação de tentativa. A estabilidade reinicia ao mudar ocupação ou
+geração da região, nunca por mudança de corrente. Os tempos são os usados pelo firmware: 10 s ocupada,
 60 s livre e 120 s inconclusiva (somente formato teste).
 
 Depois da entrega, “Existe novidade” fica pendente até outra mudança relevante;
@@ -148,5 +148,10 @@ O texto abaixo da tabela informa preparação e etapa do transporte. Uma
 configuração preenchida não comprova credenciais válidas, e Wi-Fi conectado
 não comprova acesso à Internet. A confirmação final é a resposta do Telegram.
 Corrente inconclusiva não bloqueia, sozinha, a notificação visual.
+Mudanças de consumo não cancelam avisos em transmissão. Uma mudança confirmada
+de consumo pode gerar outro aviso após o envio em curso, sem reiniciar a espera
+visual. Os dois formatos incluem a medição disponível na preparação do aviso;
+se a leitura for inválida ou antiga, informam indisponibilidade, sem aguardar
+estabilização do sensor e sem apresentar um número inválido como corrente atual.
 Sem comunicação recente com o painel, a tabela é removida para não apresentar
 indicadores antigos como atuais. Nenhuma credencial é incluída no diagnóstico.
