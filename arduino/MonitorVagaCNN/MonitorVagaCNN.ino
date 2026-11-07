@@ -148,9 +148,11 @@ using XmlFields = onvif_xml::Fields;
 
 
 enum class Estado : uint8_t { Inconclusiva, Livre, Ocupada };
+struct LimiaresCNN { float livre=modelo::LIMIAR_LIVRE,ocupada=modelo::LIMIAR_OCUPADA; };
 struct Roi { float x=0, y=0, w=1, h=1; };
 struct Situacao {
     Roi roi;
+    LimiaresCNN limiares;
     bool roiConfirmada=false, amostraValida=false;
     uint32_t geracao=0, quadro=0, recebidoEm=0, diferenteEm=0;
     unsigned largura=0, altura=0, alturaAmostra=0;
@@ -398,6 +400,8 @@ bool inferir(const uint8_t *entrada,float &probabilidade);
 bool prazoCNN();
 const char *nomeEstado(Estado e);
 void resetarFiltro();
+bool limiaresValidos(const LimiaresCNN &l);
+Estado classificarPontuacao(float p,const LimiaresCNN &l);
 Estado confirmar(Estado e);
 void servirStatus();
 void servirImagem(bool recorte);
@@ -513,8 +517,21 @@ bool roiValida(const Roi &r) {
     return isfinite(r.x)&&isfinite(r.y)&&isfinite(r.w)&&isfinite(r.h)&&
         r.x>=0&&r.y>=0&&r.w>0&&r.h>0&&r.x+r.w<=1.000001f&&r.y+r.h<=1.000001f;
 }
+// LIMIARES_CNN_BEGIN
+bool limiaresValidos(const LimiaresCNN &l){
+    return isfinite(l.livre)&&isfinite(l.ocupada)&&l.livre>=0&&l.ocupada<=1&&l.livre<=l.ocupada;
+}
+Estado classificarPontuacao(float p,const LimiaresCNN &l){
+    if(!isfinite(p)||p<0||p>1)return Estado::Inconclusiva;
+    return p<l.livre?Estado::Livre:p>=l.ocupada?Estado::Ocupada:Estado::Inconclusiva;
+}
+// LIMIARES_CNN_END
 void carregarRoi() {
     nvsOK=preferencias.begin("vaga_cnn",false);
+    LimiaresCNN limites;
+    if(nvsOK && preferencias.getBytesLength("cnn_lim") == sizeof(limites) &&
+       preferencias.getBytes("cnn_lim",&limites,sizeof(limites))==sizeof(limites) && limiaresValidos(limites))
+        situacao.limiares=limites;
     String identidade=String(CAMERA_HOST)+":"+CAMERA_HTTP_PORT+"/"+CAMERA_PROFILE;
     Roi r;
     if(nvsOK && preferencias.getString("camera","")==identidade &&
@@ -650,7 +667,7 @@ void capturarEAnalisar() {
             if(!ok){motivo="falha_ou_prazo_CNN";resetarFiltro();}
             else if(!LIBERAR_CLASSIFICACAO){motivo="modelo_aguarda_validacao_local";resetarFiltro();}
             else {
-                Estado candidato=p<modelo::LIMIAR_LIVRE?Estado::Livre:p>=modelo::LIMIAR_OCUPADA?Estado::Ocupada:Estado::Inconclusiva;
+                Estado candidato=classificarPontuacao(p,base.limiares);
                 if(nova)estado=confirmar(candidato);
                 else estado=base.estado;
                 motivo=candidato==Estado::Inconclusiva?"pontuacao_ambigua":estado==Estado::Inconclusiva?"confirmando_quadros":"CNN";
@@ -685,6 +702,8 @@ void servirStatus() {
     cJSON_AddStringToObject(j,"stage",etapa.load());cJSON_AddStringToObject(j,"model",modelo::ID);
     cJSON_AddBoolToObject(j,"model_ready",modeloOK && LIBERAR_CLASSIFICACAO);
     cJSON_AddNumberToObject(j,"p_occupied",s.probOcupada);cJSON_AddNumberToObject(j,"frame",s.quadro);
+    cJSON_AddNumberToObject(j,"limiar_livre",s.limiares.livre);
+    cJSON_AddNumberToObject(j,"limiar_ocupada",s.limiares.ocupada);
     cJSON_AddNumberToObject(j,"width",s.largura);cJSON_AddNumberToObject(j,"height",s.altura);
     cJSON_AddNumberToObject(j,"sample_width",96);cJSON_AddNumberToObject(j,"sample_height",s.alturaAmostra);
     adicionarCorrenteJSON(j);
@@ -770,6 +789,29 @@ void configurarPainel() {
     const char *headers[]={"X-Vaga-Token"};servidor.collectHeaders(headers,1);
     servidor.on("/",HTTP_GET,[]{if(autorizar()){String page=FPSTR(HTML);page.replace("%TOKEN_HTML%",tokenPainel);servidor.send(200,"text/html; charset=utf-8",page);}});
     servidor.on("/api/status",HTTP_GET,servirStatus);
+    servidor.on("/api/cnn/limiares",HTTP_POST,[]{
+        if(!autorizar(true))return;
+        LimiaresCNN l;const char *keys[]={"livre","ocupada"};float *valores[]={&l.livre,&l.ocupada};
+        for(unsigned i=0;i<2;++i){
+            String texto=servidor.arg(keys[i]);char *fim=nullptr;
+            *valores[i]=strtof(texto.c_str(),&fim);
+            if(texto.isEmpty()||fim==texto.c_str()||*fim){servidor.send(400,"text/plain","Informe dois percentuais validos.");return;}
+            *valores[i]/=100.0f;
+        }
+        if(!limiaresValidos(l)){servidor.send(400,"text/plain","Use 0 <= livre <= ocupada <= 100. Iguais eliminam a faixa ambigua.");return;}
+        xSemaphoreTake(mutexDados,portMAX_DELAY);
+        bool igual=l.livre==situacao.limiares.livre && l.ocupada==situacao.limiares.ocupada;
+        xSemaphoreGive(mutexDados);
+        if(igual){servidor.send(200,"text/plain","Limiares ja em uso.");return;}
+        if(!nvsOK||preferencias.putBytes("cnn_lim",&l,sizeof(l))!=sizeof(l)){
+            servidor.send(500,"text/plain","Falha ao salvar. Limiares atuais preservados.");return;
+        }
+        xSemaphoreTake(mutexDados,portMAX_DELAY);
+        situacao.limiares=l;++situacao.geracao;situacao.estado=Estado::Inconclusiva;
+        situacao.amostraValida=false;situacao.motivo="limiares_alterados";
+        xSemaphoreGive(mutexDados);++tgRevisao;
+        servidor.send(200,"text/plain","Limiares salvos. Aguarde novas imagens para confirmar o estado.");
+    });
     servidor.on("/api/corrente/status",HTTP_GET,servirCorrente);
     servidor.on("/api/historico/exportar",HTTP_POST,iniciarExportacaoHistorico);
     servidor.on("/api/historico/pagina",HTTP_GET,paginaExportacaoHistorico);
@@ -902,6 +944,12 @@ summary{cursor:pointer;font-weight:600}.statusline{overflow-wrap:anywhere}
 <div class="two"><div><label for="intervalo">Intervalo entre coletas (segundos)</label><input id="intervalo" type="number" min="30" max="86400" value="240"></div>
 <div class="actions col-actions"><button id="coletaOn" class="primary">Habilitar / aplicar</button><button id="coletaOff">Desabilitar coleta</button></div></div>
 <p id="coletaInfo" class="statusline" role="status">Consultando coletor…</p></section>
+<section class="card section"><h2>Limiares da classificação da vaga</h2>
+<p>Valores sobre a pontuação de ocupação da CNN. Livre: abaixo do primeiro limite. Ocupada: igual ou acima do segundo. Entre eles: inconclusiva.</p>
+<div class="two"><div><label for="cnnLivre">Livre abaixo de (%)</label><input id="cnnLivre" type="number" min="0" max="100" step="0.1"></div><div><label for="cnnOcupada">Ocupada a partir de (%)</label><input id="cnnOcupada" type="number" min="0" max="100" step="0.1"></div></div>
+<p>Use limites iguais para eliminar a faixa inconclusiva por pontuação. No valor exato, o resultado será ocupada. Falhas e confirmação de novas imagens ainda podem produzir inconclusiva.</p>
+<button id="cnnSalvar">Salvar limiares</button><p id="cnnMensagem" role="status"></p><p id="cnnEmUso"></p>
+<small>Salvos após desligamento. Alterar limites não retreina o modelo; verifique o resultado com exemplos reais de vagas livres e ocupadas.</small></section>
 <section class="card section"><h2>Mensagens do Telegram</h2>
 <label for="telegramFormato">Formato dos próximos avisos</label>
 <select id="telegramFormato"><option value="padrao">Padrão · foto, estado, horário e consumo</option><option value="teste">Teste · diagnóstico completo</option></select>
@@ -971,6 +1019,14 @@ document.getElementById('coletaOff').onclick=()=>configurarColeta(false);
 async function lerColeta(){const r=await fetch('/api/coleta');if(!r.ok)throw Error('Falha ao consultar coleta');const s=await r.json();document.getElementById('coletaInfo').textContent=(s.enabled?'Habilitada':'Desabilitada')+' | intervalo '+s.interval_s+' s | coletor '+(s.collector_online?'conectado':'ausente: nenhum salvamento garantido')+' | '+s.result;}
 async function atualizarColeta(){try{await lerColeta()}catch(e){document.getElementById('coletaInfo').textContent=e.message}finally{setTimeout(atualizarColeta,5000)}}atualizarColeta();
 let correnteInicializada=false;
+let limiaresInicializados=false;
+document.getElementById('cnnSalvar').onclick=async()=>{
+  const livre=document.getElementById('cnnLivre').value,ocupada=document.getElementById('cnnOcupada').value;
+  const msg=document.getElementById('cnnMensagem');
+  if(livre===''||ocupada===''||!Number.isFinite(+livre)||!Number.isFinite(+ocupada)||+livre<0||+ocupada>100||+livre>+ocupada){msg.textContent='Use 0 ≤ livre ≤ ocupada ≤ 100.';return}
+  try{const r=await fetch('/api/cnn/limiares',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams({livre,ocupada})});msg.textContent=await r.text();if(r.ok)limiaresInicializados=false}
+  catch(e){msg.textContent='Não foi possível confirmar o salvamento: '+e.message}
+};
 async function comandoCorrente(caminho,body){try{const r=await fetch(caminho,{method:'POST',headers:{'X-Vaga-Token':token},body});document.getElementById('correnteMensagem').textContent=await r.text()}catch(e){document.getElementById('correnteMensagem').textContent=e.message}}
 document.getElementById('correnteAplicar').onclick=()=>comandoCorrente('/api/corrente/config',new URLSearchParams({modo:document.getElementById('correnteModo').value,limiar:document.getElementById('correnteLimiar').value}));
 document.getElementById('correnteCalibrar').onclick=()=>{if(confirm('Confirma que o circuito está SEM corrente?'))comandoCorrente('/api/corrente/calibrar',new URLSearchParams())};
@@ -1062,6 +1118,11 @@ function mostrarCondicoesTelegram(s){
 }
 // TELEGRAM_TABELA_END
 function mostrarResumo(s){
+  if(Number.isFinite(s.limiar_livre)&&Number.isFinite(s.limiar_ocupada)){
+    const livre=(s.limiar_livre*100).toFixed(1),ocupada=(s.limiar_ocupada*100).toFixed(1);
+    el('cnnEmUso').textContent='Em uso: livre < '+livre+'%; ocupada ≥ '+ocupada+'%. Faixa inconclusiva: '+((s.limiar_ocupada-s.limiar_livre)*100).toFixed(1)+' pontos percentuais.';
+    if(!limiaresInicializados){el('cnnLivre').value=livre;el('cnnOcupada').value=ocupada;limiaresInicializados=true}
+  }
   mostrarCondicoesTelegram(s);
   mostrarHistorico(s.historico);
   if(!formatoInicializado&&s.telegram_formato){el('telegramFormato').value=s.telegram_formato;formatoInicializado=true}
