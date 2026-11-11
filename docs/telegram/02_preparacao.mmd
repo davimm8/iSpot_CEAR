@@ -1,0 +1,30 @@
+flowchart TD
+  A["Registrar tentativa e reservar envio"]
+  B{"Visual válido?"}
+  C{"JPEG com tamanho entre 1 e JPEG_CAP?"}
+  D{"Conseguiu alocar cópia da foto em PSRAM?"}
+  E{"Conseguiu mutex da imagem sem esperar?"}
+  F{"Mesmo quadro, geração e estado; amostra ainda válida?"}
+  G["Copiar JPEG usado na decisão"]
+  H["Montar legenda Padrão ou Teste e incluir durações disponíveis"]
+  I{"Conseguiu colocar aviso na fila?"}
+  J["AVISO NA FILA — diagrama 03; ainda não comprova entrega"]
+  N["Sem foto: permitido apenas pelo caminho Teste inconclusiva"]
+  X["NÃO ENFILEIRA: liberar memória/reserva; reavaliar no loop após intervalo mínimo"]
+  Y["NÃO ENFILEIRA: liberar memória/reserva; reavaliar no loop"]
+  A --> B
+  B -->|Sim| C
+  B -->|Não| N
+  N --> H
+  C -->|Sim| D
+  C -->|Não| X
+  D -->|Sim| E
+  D -->|Não| X
+  E -->|Sim| F
+  E -->|Não| X
+  F -->|Sim| G
+  F -->|Não| X
+  G --> H
+  H --> I
+  I -->|Sim| J
+  I -->|Não| Y

@@ -1,0 +1,41 @@
+flowchart TD
+  A["Tarefa retira aviso da fila; tentativas = 0"]
+  B{"Idade do aviso < 60 s, revisão atual e sem bloqueio permanente?"}
+  C{"Wi-Fi conectado E relógio Unix >= 1700000000?"}
+  D{"Espera entre tentativas/transmissões terminou?"}
+  E["Executar HTTPS: sendPhoto se tem foto; sendMessage se não tem; contar tentativa"]
+  F{"Resposta completa, JSON com ok=true e HTTP 200?"}
+  G{"Corpo inteiro foi enviado, mas confirmação válida não foi obtida?"}
+  H{"Erro permanente: HTTP 4xx exceto 408/429, com JSON ok booleano?"}
+  I{"Já foram feitas 3 tentativas?"}
+  J["AGUARDAR 5 s; em 429 usar retry_after + 1 s ou 60 s; voltar às verificações"]
+  K["ENTREGA CONFIRMADA: incrementar sucesso e registrar aviso comunicado"]
+  L["ENTREGA INCERTA: registrar como comunicado para evitar duplicação; NÃO repetir"]
+  M["BLOQUEIO PERMANENTE: interromper futuros avisos neste boot"]
+  N["FALHA APÓS 3 TENTATIVAS: não repetir a mesma revisão"]
+  O["DESCARTAR aviso expirado, substituído ou bloqueado"]
+  P["Aguardar 250 ms e reavaliar validade do aviso"]
+  Q["FINALIZAR: liberar foto; revisão marcada concluída; envio desocupado"]
+  A --> B
+  B -->|Sim| C
+  B -->|Não| O
+  C -->|Sim| D
+  C -->|Não| P
+  D -->|Sim| E
+  D -->|Não| P
+  P --> B
+  E --> F
+  F -->|Sim| K
+  F -->|Não| G
+  G -->|Sim| L
+  G -->|Não| H
+  H -->|Sim| M
+  H -->|Não| I
+  I -->|Sim| N
+  I -->|Não| J
+  J --> B
+  K --> Q
+  L --> Q
+  M --> Q
+  N --> Q
+  O --> Q

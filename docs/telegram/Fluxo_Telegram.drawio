@@ -1,0 +1,345 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net" type="device">
+  <diagram id="01_decisao" name="01_decisao">
+    <mxGraphModel grid="1" gridSize="10" page="0" pageScale="1">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="A" value="Loop executando com pronto=true" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#dae8fc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="40" width="440" height="105" />
+        </mxCell>
+        <mxCell id="B" value="Telegram pronto, não bloqueado, modeloOK e classificação liberada?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="230" width="440" height="140" />
+        </mxCell>
+        <mxCell id="C" value="Conseguiu copiar situação pelo mutex sem esperar?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="420" width="440" height="140" />
+        </mxCell>
+        <mxCell id="D" value="Calcular visual válido; sem ele, estado efetivo = inconclusiva" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#dae8fc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="610" width="440" height="105" />
+        </mxCell>
+        <mxCell id="E" value="Formato Padrão E estado inconclusiva?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="800" width="440" height="140" />
+        </mxCell>
+        <mxCell id="F" value="Visual válido E motivo confirmando_quadros?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="990" width="440" height="140" />
+        </mxCell>
+        <mxCell id="G" value="Sem candidato, estado mudou ou geração mudou: reiniciar tempo visual e criar revisão" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#dae8fc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="1180" width="440" height="105" />
+        </mxCell>
+        <mxCell id="H" value="Consumo conhecido mudou ou duração completa nova: atualizar revisão somente se não há envio; NÃO reiniciar tempo visual" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#dae8fc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="1370" width="440" height="105" />
+        </mxCell>
+        <mxCell id="I" value="Existe novidade? Ver fórmula N no guia" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="1560" width="440" height="140" />
+        </mxCell>
+        <mxCell id="J" value="Tempo visual atingido? Ocupada 10 s; livre 60 s; inconclusiva Teste 120 s" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="1750" width="440" height="140" />
+        </mxCell>
+        <mxCell id="K" value="Revisão não concluída, envio livre e pelo menos 2 s desde preparação anterior?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="1940" width="440" height="140" />
+        </mxCell>
+        <mxCell id="L" value="Conseguiu reservar atomicamente o envio?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="2130" width="440" height="140" />
+        </mxCell>
+        <mxCell id="M" value="Preparar aviso — diagrama 02" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f8cecc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="2320" width="440" height="105" />
+        </mxCell>
+        <mxCell id="X" value="NÃO CRIA AVISO nesta passagem; reavalia no loop" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f8cecc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="230" width="440" height="105" />
+        </mxCell>
+        <mxCell id="Y" value="NÃO CRIA AVISO; apaga candidato e invalida revisão anterior se havia candidato" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f8cecc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="800" width="440" height="105" />
+        </mxCell>
+        <mxCell id="Z" value="NÃO CRIA AVISO: estado já comunicado e sem duração completa pendente" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f8cecc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="1560" width="440" height="105" />
+        </mxCell>
+        <mxCell id="W" value="AGUARDA; revisão concluída exige nova revisão, não só passagem de tempo" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f8cecc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="1940" width="440" height="105" />
+        </mxCell>
+        <mxCell id="e0" value="" edge="1" parent="1" source="A" target="B" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e1" value="Sim" edge="1" parent="1" source="B" target="C" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e2" value="Não" edge="1" parent="1" source="B" target="X" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e3" value="Sim" edge="1" parent="1" source="C" target="D" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e4" value="Não" edge="1" parent="1" source="C" target="X" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e5" value="" edge="1" parent="1" source="D" target="E" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e6" value="Sim" edge="1" parent="1" source="E" target="Y" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e7" value="Não" edge="1" parent="1" source="E" target="F" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e8" value="Sim" edge="1" parent="1" source="F" target="Y" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e9" value="Não" edge="1" parent="1" source="F" target="G" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e10" value="" edge="1" parent="1" source="G" target="H" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e11" value="" edge="1" parent="1" source="H" target="I" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e12" value="Sim" edge="1" parent="1" source="I" target="J" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e13" value="Não" edge="1" parent="1" source="I" target="Z" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e14" value="Sim" edge="1" parent="1" source="J" target="K" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e15" value="Não" edge="1" parent="1" source="J" target="W" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e16" value="Sim" edge="1" parent="1" source="K" target="L" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e17" value="Não" edge="1" parent="1" source="K" target="W" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e18" value="Sim" edge="1" parent="1" source="L" target="M" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e19" value="Não" edge="1" parent="1" source="L" target="X" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="02_preparacao" name="02_preparacao">
+    <mxGraphModel grid="1" gridSize="10" page="0" pageScale="1">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="A" value="Registrar tentativa e reservar envio" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#dae8fc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="40" width="440" height="105" />
+        </mxCell>
+        <mxCell id="B" value="Visual válido?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="230" width="440" height="140" />
+        </mxCell>
+        <mxCell id="C" value="JPEG com tamanho entre 1 e JPEG_CAP?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="420" width="440" height="140" />
+        </mxCell>
+        <mxCell id="D" value="Conseguiu alocar cópia da foto em PSRAM?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="610" width="440" height="140" />
+        </mxCell>
+        <mxCell id="E" value="Conseguiu mutex da imagem sem esperar?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="800" width="440" height="140" />
+        </mxCell>
+        <mxCell id="F" value="Mesmo quadro, geração e estado; amostra ainda válida?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="990" width="440" height="140" />
+        </mxCell>
+        <mxCell id="G" value="Copiar JPEG usado na decisão" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#dae8fc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="1180" width="440" height="105" />
+        </mxCell>
+        <mxCell id="H" value="Montar legenda Padrão ou Teste e incluir durações disponíveis" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#dae8fc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="1370" width="440" height="105" />
+        </mxCell>
+        <mxCell id="I" value="Conseguiu colocar aviso na fila?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="1560" width="440" height="140" />
+        </mxCell>
+        <mxCell id="J" value="AVISO NA FILA — diagrama 03; ainda não comprova entrega" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f8cecc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="1750" width="440" height="105" />
+        </mxCell>
+        <mxCell id="N" value="Sem foto: permitido apenas pelo caminho Teste inconclusiva" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#dae8fc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="420" width="440" height="105" />
+        </mxCell>
+        <mxCell id="X" value="NÃO ENFILEIRA: liberar memória/reserva; reavaliar no loop após intervalo mínimo" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f8cecc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="990" width="440" height="105" />
+        </mxCell>
+        <mxCell id="Y" value="NÃO ENFILEIRA: liberar memória/reserva; reavaliar no loop" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f8cecc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="1560" width="440" height="105" />
+        </mxCell>
+        <mxCell id="e0" value="" edge="1" parent="1" source="A" target="B" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e1" value="Sim" edge="1" parent="1" source="B" target="C" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e2" value="Não" edge="1" parent="1" source="B" target="N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e3" value="" edge="1" parent="1" source="N" target="H" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e4" value="Sim" edge="1" parent="1" source="C" target="D" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e5" value="Não" edge="1" parent="1" source="C" target="X" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e6" value="Sim" edge="1" parent="1" source="D" target="E" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e7" value="Não" edge="1" parent="1" source="D" target="X" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e8" value="Sim" edge="1" parent="1" source="E" target="F" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e9" value="Não" edge="1" parent="1" source="E" target="X" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e10" value="Sim" edge="1" parent="1" source="F" target="G" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e11" value="Não" edge="1" parent="1" source="F" target="X" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e12" value="" edge="1" parent="1" source="G" target="H" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e13" value="" edge="1" parent="1" source="H" target="I" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e14" value="Sim" edge="1" parent="1" source="I" target="J" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e15" value="Não" edge="1" parent="1" source="I" target="Y" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="03_transporte" name="03_transporte">
+    <mxGraphModel grid="1" gridSize="10" page="0" pageScale="1">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="A" value="Tarefa retira aviso da fila; tentativas = 0" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#dae8fc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="40" width="440" height="105" />
+        </mxCell>
+        <mxCell id="B" value="Idade do aviso &lt; 60 s, revisão atual e sem bloqueio permanente?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="230" width="440" height="140" />
+        </mxCell>
+        <mxCell id="C" value="Wi-Fi conectado E relógio Unix &gt;= 1700000000?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="420" width="440" height="140" />
+        </mxCell>
+        <mxCell id="D" value="Espera entre tentativas/transmissões terminou?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="610" width="440" height="140" />
+        </mxCell>
+        <mxCell id="E" value="Executar HTTPS: sendPhoto se tem foto; sendMessage se não tem; contar tentativa" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#dae8fc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="800" width="440" height="105" />
+        </mxCell>
+        <mxCell id="F" value="Resposta completa, JSON com ok=true e HTTP 200?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="990" width="440" height="140" />
+        </mxCell>
+        <mxCell id="G" value="Corpo inteiro foi enviado, mas confirmação válida não foi obtida?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="1180" width="440" height="140" />
+        </mxCell>
+        <mxCell id="H" value="Erro permanente: HTTP 4xx exceto 408/429, com JSON ok booleano?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="1370" width="440" height="140" />
+        </mxCell>
+        <mxCell id="I" value="Já foram feitas 3 tentativas?" style="rhombus;whiteSpace=wrap;html=0;fillColor=#fff2cc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="1560" width="440" height="140" />
+        </mxCell>
+        <mxCell id="J" value="AGUARDAR 5 s; em 429 usar retry_after + 1 s ou 60 s; voltar às verificações" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#dae8fc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="1750" width="440" height="105" />
+        </mxCell>
+        <mxCell id="K" value="ENTREGA CONFIRMADA: incrementar sucesso e registrar aviso comunicado" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f8cecc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="990" width="440" height="105" />
+        </mxCell>
+        <mxCell id="L" value="ENTREGA INCERTA: registrar como comunicado para evitar duplicação; NÃO repetir" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f8cecc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="1180" width="440" height="105" />
+        </mxCell>
+        <mxCell id="M" value="BLOQUEIO PERMANENTE: interromper futuros avisos neste boot" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f8cecc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="1370" width="440" height="105" />
+        </mxCell>
+        <mxCell id="N" value="FALHA APÓS 3 TENTATIVAS: não repetir a mesma revisão" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f8cecc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="1560" width="440" height="105" />
+        </mxCell>
+        <mxCell id="O" value="DESCARTAR aviso expirado, substituído ou bloqueado" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f8cecc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="230" width="440" height="105" />
+        </mxCell>
+        <mxCell id="P" value="Aguardar 250 ms e reavaliar validade do aviso" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#dae8fc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="610" width="440" height="105" />
+        </mxCell>
+        <mxCell id="Q" value="FINALIZAR: liberar foto; revisão marcada concluída; envio desocupado" style="rounded=1;whiteSpace=wrap;html=0;fillColor=#f8cecc;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="1940" width="440" height="105" />
+        </mxCell>
+        <mxCell id="e0" value="" edge="1" parent="1" source="A" target="B" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e1" value="Sim" edge="1" parent="1" source="B" target="C" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e2" value="Não" edge="1" parent="1" source="B" target="O" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e3" value="Sim" edge="1" parent="1" source="C" target="D" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e4" value="Não" edge="1" parent="1" source="C" target="P" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e5" value="Sim" edge="1" parent="1" source="D" target="E" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e6" value="Não" edge="1" parent="1" source="D" target="P" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e7" value="" edge="1" parent="1" source="P" target="B" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e8" value="" edge="1" parent="1" source="E" target="F" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e9" value="Sim" edge="1" parent="1" source="F" target="K" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e10" value="Não" edge="1" parent="1" source="F" target="G" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e11" value="Sim" edge="1" parent="1" source="G" target="L" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e12" value="Não" edge="1" parent="1" source="G" target="H" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e13" value="Sim" edge="1" parent="1" source="H" target="M" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e14" value="Não" edge="1" parent="1" source="H" target="I" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e15" value="Sim" edge="1" parent="1" source="I" target="N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e16" value="Não" edge="1" parent="1" source="I" target="J" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e17" value="" edge="1" parent="1" source="J" target="B" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e18" value="" edge="1" parent="1" source="K" target="Q" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e19" value="" edge="1" parent="1" source="L" target="Q" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e20" value="" edge="1" parent="1" source="M" target="Q" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e21" value="" edge="1" parent="1" source="N" target="Q" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e22" value="" edge="1" parent="1" source="O" target="Q" style="edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;html=0;fontSize=12;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

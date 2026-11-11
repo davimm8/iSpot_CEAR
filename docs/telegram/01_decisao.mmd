@@ -1,0 +1,38 @@
+flowchart TD
+  A["Loop executando com pronto=true"]
+  B{"Telegram pronto, não bloqueado, modeloOK e classificação liberada?"}
+  C{"Conseguiu copiar situação pelo mutex sem esperar?"}
+  D["Calcular visual válido; sem ele, estado efetivo = inconclusiva"]
+  E{"Formato Padrão E estado inconclusiva?"}
+  F{"Visual válido E motivo confirmando_quadros?"}
+  G["Sem candidato, estado mudou ou geração mudou: reiniciar tempo visual e criar revisão"]
+  H["Consumo conhecido mudou ou duração completa nova: atualizar revisão somente se não há envio; NÃO reiniciar tempo visual"]
+  I{"Existe novidade? Ver fórmula N no guia"}
+  J{"Tempo visual atingido? Ocupada 10 s; livre 60 s; inconclusiva Teste 120 s"}
+  K{"Revisão não concluída, envio livre e pelo menos 2 s desde preparação anterior?"}
+  L{"Conseguiu reservar atomicamente o envio?"}
+  M["Preparar aviso — diagrama 02"]
+  X["NÃO CRIA AVISO nesta passagem; reavalia no loop"]
+  Y["NÃO CRIA AVISO; apaga candidato e invalida revisão anterior se havia candidato"]
+  Z["NÃO CRIA AVISO: estado já comunicado e sem duração completa pendente"]
+  W["AGUARDA; revisão concluída exige nova revisão, não só passagem de tempo"]
+  A --> B
+  B -->|Sim| C
+  B -->|Não| X
+  C -->|Sim| D
+  C -->|Não| X
+  D --> E
+  E -->|Sim| Y
+  E -->|Não| F
+  F -->|Sim| Y
+  F -->|Não| G
+  G --> H
+  H --> I
+  I -->|Sim| J
+  I -->|Não| Z
+  J -->|Sim| K
+  J -->|Não| W
+  K -->|Sim| L
+  K -->|Não| W
+  L -->|Sim| M
+  L -->|Não| X
