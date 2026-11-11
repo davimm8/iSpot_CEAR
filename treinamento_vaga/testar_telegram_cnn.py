@@ -12,8 +12,8 @@ routine = source[begin:end]
 diagnostico=source[source.index('struct DiagnosticoTelegram {'):source.index('struct RespostaTelegram {')]
 ack_start = source.index("void registrarAvisoTelegram(const AvisoTelegram &a) {")
 ack = source[ack_start:source.index("bool telegramConfigurado()",ack_start)]
-duration_defs=source[source.index('struct DuracaoEncerrada {'):source.index('IntervaloObservado intervaloOcupacao')]
-duration_fn=source[source.index('void anexarDuracoesTelegram(AvisoTelegram &a) {'):source.index('void atualizarHistorico() {')]
+duration_defs=source[source.index('struct IntervaloObservado {'):source.index('IntervaloObservado intervaloOcupacao')]
+duration_fn=source[source.index('void formatarTelegramPadrao(AvisoTelegram &a,const char *data) {'):source.index('void atualizarHistorico() {')]
 current_fn=source[source.index('void anexarCorrenteTelegram(AvisoTelegram &a,uint32_t agora) {'):source.index('// Historico persistente e exportacao paginada.')]
 stub = r'''
 #include <atomic>
@@ -140,7 +140,9 @@ int main(){
  situacao.estado=Estado::Ocupada;passo(950000);passo(960000);
  assert(quantidade==9 && enviado.foto && strstr(enviado.texto,"Vaga: ocupada"));
  assert(strstr(enviado.texto,"Consumo: Consumo detectado"));
- assert(strstr(enviado.texto,"Corrente AC RMS: 12.34 A"));
+ assert(strstr(enviado.texto,"\nDuracao da ocupacao:"));
+ assert(strstr(enviado.texto,"\nConsumo: Consumo detectado\nDuracao do consumo:"));
+ assert(!strchr(enviado.texto,'('));
  for(auto palavra:{"Motivo:","Quadro:","Pontuacao","Modelo:","ROI","Foto completa"})
    assert(!strstr(enviado.texto,palavra));
  entregar();
@@ -155,15 +157,24 @@ int main(){
  // Sensor invalido nao impede aviso da vaga, nem injeta numero invalido.
  correnteMockValida=false;situacao.estado=Estado::Livre;
  passo(1010000);passo(1070000);assert(quantidade==11);
- assert(strstr(enviado.texto,"Corrente: indisponivel"));
+ assert(strstr(enviado.texto,"Duracao do consumo:"));
  assert(!strstr(enviado.texto,"12.34"));entregar();
+ // Cinco linhas: duracoes abaixo dos estados e somente um horario.
+ AvisoTelegram compacto;compacto.estado=Estado::Ocupada;compacto.consumo=1;
+ duracaoOcupacao={};duracaoConsumo={};
+ intervaloOcupacao.anterior=2;intervaloOcupacao.inicio=100;intervaloOcupacao.ultimo=3761;intervaloOcupacao.parcial=false;
+ intervaloConsumo.anterior=2;intervaloConsumo.inicio=200;intervaloConsumo.ultimo=260;intervaloConsumo.parcial=true;
+ formatarTelegramPadrao(compacto,"11/11/2026 10:00:00 UTC-3");
+ assert(strstr(compacto.texto,"Vaga: ocupada\nDuracao da ocupacao: 1 h 01 min 01 s\n11/11/2026 10:00:00 UTC-3\nConsumo: Consumo detectado\nDuracao do consumo: 0 h 01 min 00 s - parcial"));
+ unsigned linhas=1;for(const char *p=compacto.texto;*p;++p)if(*p=='\n')++linhas;
+ assert(linhas==5&&!strchr(compacto.texto,'('));
  puts("OK: Telegram, duracoes, deduplicacao e identificacao de trecho parcial.");
 }
 '''
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
     cpp = Path(directory) / "telegram.cpp"
     exe = Path(directory) / "telegram.exe"
-    duration_globals='DuracaoEncerrada duracaoOcupacao,duracaoConsumo;std::atomic<uint32_t> duracaoOcupacaoEnviada{0},duracaoConsumoEnviada{0};\n'
+    duration_globals='IntervaloObservado intervaloOcupacao,intervaloConsumo;DuracaoEncerrada duracaoOcupacao,duracaoConsumo;std::atomic<uint32_t> duracaoOcupacaoEnviada{0},duracaoConsumoEnviada{0};\n'
     cpp.write_text(stub + diagnostico + duration_defs + duration_globals + duration_fn + current_fn + ack + routine + tests, encoding="utf-8")
     subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", str(cpp), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

@@ -150,8 +150,20 @@ não comprova acesso à Internet. A confirmação final é a resposta do Telegra
 Corrente inconclusiva não bloqueia, sozinha, a notificação visual.
 Mudanças de consumo não cancelam avisos em transmissão. Uma mudança confirmada
 de consumo pode gerar outro aviso após o envio em curso, sem reiniciar a espera
-visual. Os dois formatos incluem a medição disponível na preparação do aviso;
+visual. O formato teste inclui a medição disponível na preparação do aviso;
 se a leitura for inválida ou antiga, informam indisponibilidade, sem aguardar
 estabilização do sensor e sem apresentar um número inválido como corrente atual.
 Sem comunicação recente com o painel, a tabela é removida para não apresentar
 indicadores antigos como atuais. Nenhuma credencial é incluída no diagnóstico.
+
+## Formato padrão compacto
+
+São cinco linhas: vaga, duração da ocupação, horário original da decisão,
+consumo e duração do consumo. Não inclui amperagem, observações entre parênteses
+nem horários de início/fim dos intervalos. O formato teste mantém os detalhes.
+Uma duração encerrada ainda não comunicada tem prioridade, identificada por
+“encerrada”; caso contrário, mostra o trecho ativo observado ou o último
+encerrado disponível. “Parcial” identifica períodos incompletos sem parênteses.
+Sem informação suficiente, mostra “indisponivel”, sem inventar duração zero.
+O trecho ativo é calculado a partir dos marcos já existentes, ao preparar a
+mensagem, sem novos contadores contínuos ou gravações em flash.

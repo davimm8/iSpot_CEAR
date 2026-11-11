@@ -331,6 +331,7 @@ void atualizarHistorico();
 void atualizarIntervalo(IntervaloObservado &i,DuracaoEncerrada &d,uint8_t estado,
     const RegistroHistorico &base,uint8_t tipo,bool interromper);
 void anexarDuracoesTelegram(AvisoTelegram &a);
+void formatarTelegramPadrao(AvisoTelegram &a,const char *data);
 void statusHistorico(cJSON *j);
 void iniciarExportacaoHistorico();
 void paginaExportacaoHistorico();
@@ -1889,12 +1890,10 @@ void atualizarTelegramCNN(uint32_t agora) {
         "Vaga: %s\nMotivo: %s\nDecisao: %s\nQuadro: %lu\nPontuacao CNN ocupada: %.4f\nModelo: %s\nROI x/y/w/h: %.4f/%.4f/%.4f/%.4f\nFoto completa usada nesta analise. Estado da bateria nao inferido.",
         nomeEstado(estado),motivo,data,(unsigned long)s.quadro,s.probOcupada,modelo::ID,s.roi.x,s.roi.y,s.roi.w,s.roi.h);
     else snprintf(a.texto,sizeof(a.texto),"Vaga: inconclusiva\nMotivo: %s\nEtapa da camera: %s\nRegistro: %s\nSem foto atual valida. Estado da bateria nao inferido.",motivo,etapa.load(),data);
-    if(!telegramFormatoTeste){
-        const char *circuito=consumo==1?"Consumo detectado":consumo==0?"Abaixo do limiar":"Indisponivel";
-        snprintf(a.texto,sizeof(a.texto),"Vaga: %s\n%s\nConsumo: %s",nomeEstado(estado),data,circuito);
-    }
-    anexarCorrenteTelegram(a,agora);
-    anexarDuracoesTelegram(a);
+    if(telegramFormatoTeste){
+        anexarCorrenteTelegram(a,agora);
+        anexarDuracoesTelegram(a);
+    }else formatarTelegramPadrao(a,data);
     if(xQueueSend(filaAvisos,&a,0)!=pdTRUE){tgDiagnostico.preparo="Fila indisponível";free(a.foto);tgOcupado=false;return;}
     tgDiagnostico.preparo="Aviso preparado e colocado na fila";
     tgEtapa="aviso_na_fila";
@@ -2512,6 +2511,26 @@ void atualizarIntervalo(IntervaloObservado &i,DuracaoEncerrada &d,uint8_t estado
     i.anterior=estado;
 }
 // DURACOES_END
+void formatarTelegramPadrao(AvisoTelegram &a,const char *data) {
+    auto duracao=[](bool ativo,const IntervaloObservado &i,const DuracaoEncerrada &d,uint32_t enviada,
+                   char *texto,size_t tamanho,uint32_t &id){
+        uint32_t segundos=0;bool parcial=false;const char *tipo="";
+        if(d.id && d.id!=enviada){segundos=d.segundos;parcial=d.parcial;tipo=" - encerrada";id=d.id;}
+        else if(ativo && i.anterior==2){segundos=i.ultimo-i.inicio;parcial=i.parcial;}
+        else if(!ativo && d.id){segundos=d.segundos;parcial=d.parcial;tipo=" - encerrada";id=d.id;}
+        else{snprintf(texto,tamanho,"indisponivel");return;}
+        snprintf(texto,tamanho,"%lu h %02lu min %02lu s%s%s",
+            (unsigned long)(segundos/3600),(unsigned long)(segundos/60%60),
+            (unsigned long)(segundos%60),tipo,parcial?" - parcial":"");
+    };
+    char ocupacao[100],consumo[100];
+    duracao(a.estado==Estado::Ocupada,intervaloOcupacao,duracaoOcupacao,duracaoOcupacaoEnviada,ocupacao,sizeof(ocupacao),a.duracaoOcupacaoId);
+    if(a.consumo<0 && (!duracaoConsumo.id || duracaoConsumo.id==duracaoConsumoEnviada))snprintf(consumo,sizeof(consumo),"indisponivel");
+    else duracao(a.consumo==1,intervaloConsumo,duracaoConsumo,duracaoConsumoEnviada,consumo,sizeof(consumo),a.duracaoConsumoId);
+    const char *circuito=a.consumo==1?"Consumo detectado":a.consumo==0?"Abaixo do limiar":"Indisponivel";
+    snprintf(a.texto,sizeof(a.texto),"Vaga: %s\nDuracao da ocupacao: %s\n%s\nConsumo: %s\nDuracao do consumo: %s",
+        nomeEstado(a.estado),ocupacao,data,circuito,consumo);
+}
 void anexarDuracoesTelegram(AvisoTelegram &a) {
     auto anexar=[&](const DuracaoEncerrada &d,uint32_t enviada,const char *nome,uint32_t &id){
         if(!d.id || d.id==enviada)return;
