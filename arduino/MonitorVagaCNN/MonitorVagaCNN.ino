@@ -2527,7 +2527,7 @@ void formatarTelegramPadrao(AvisoTelegram &a,const char *data) {
     duracao(a.estado==Estado::Ocupada,intervaloOcupacao,duracaoOcupacao,duracaoOcupacaoEnviada,ocupacao,sizeof(ocupacao),a.duracaoOcupacaoId);
     if(a.consumo<0 && (!duracaoConsumo.id || duracaoConsumo.id==duracaoConsumoEnviada))snprintf(consumo,sizeof(consumo),"indisponivel");
     else duracao(a.consumo==1,intervaloConsumo,duracaoConsumo,duracaoConsumoEnviada,consumo,sizeof(consumo),a.duracaoConsumoId);
-    const char *circuito=a.consumo==1?"Consumo detectado":a.consumo==0?"Abaixo do limiar":"Indisponivel";
+    const char *circuito=a.consumo==1?"Carregando":a.consumo==0?"Abaixo do limiar":"Indisponivel";
     snprintf(a.texto,sizeof(a.texto),"Vaga: %s\nDuracao da ocupacao: %s\n%s\nConsumo: %s\nDuracao do consumo: %s",
         nomeEstado(a.estado),ocupacao,data,circuito,consumo);
 }

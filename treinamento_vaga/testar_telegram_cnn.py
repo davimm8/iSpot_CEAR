@@ -139,9 +139,9 @@ int main(){
  passo(810000,false);passo(940000,false);assert(quantidade==8);
  situacao.estado=Estado::Ocupada;passo(950000);passo(960000);
  assert(quantidade==9 && enviado.foto && strstr(enviado.texto,"Vaga: ocupada"));
- assert(strstr(enviado.texto,"Consumo: Consumo detectado"));
+ assert(strstr(enviado.texto,"Consumo: Carregando"));
  assert(strstr(enviado.texto,"\nDuracao da ocupacao:"));
- assert(strstr(enviado.texto,"\nConsumo: Consumo detectado\nDuracao do consumo:"));
+ assert(strstr(enviado.texto,"\nConsumo: Carregando\nDuracao do consumo:"));
  assert(!strchr(enviado.texto,'('));
  for(auto palavra:{"Motivo:","Quadro:","Pontuacao","Modelo:","ROI","Foto completa"})
    assert(!strstr(enviado.texto,palavra));
@@ -165,7 +165,7 @@ int main(){
  intervaloOcupacao.anterior=2;intervaloOcupacao.inicio=100;intervaloOcupacao.ultimo=3761;intervaloOcupacao.parcial=false;
  intervaloConsumo.anterior=2;intervaloConsumo.inicio=200;intervaloConsumo.ultimo=260;intervaloConsumo.parcial=true;
  formatarTelegramPadrao(compacto,"11/11/2026 10:00:00 UTC-3");
- assert(strstr(compacto.texto,"Vaga: ocupada\nDuracao da ocupacao: 1 h 01 min 01 s\n11/11/2026 10:00:00 UTC-3\nConsumo: Consumo detectado\nDuracao do consumo: 0 h 01 min 00 s - parcial"));
+ assert(strstr(compacto.texto,"Vaga: ocupada\nDuracao da ocupacao: 1 h 01 min 01 s\n11/11/2026 10:00:00 UTC-3\nConsumo: Carregando\nDuracao do consumo: 0 h 01 min 00 s - parcial"));
  unsigned linhas=1;for(const char *p=compacto.texto;*p;++p)if(*p=='\n')++linhas;
  assert(linhas==5&&!strchr(compacto.texto,'('));
  puts("OK: Telegram, duracoes, deduplicacao e identificacao de trecho parcial.");
