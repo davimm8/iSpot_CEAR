@@ -165,7 +165,7 @@ int main(){
  intervaloOcupacao.anterior=2;intervaloOcupacao.inicio=100;intervaloOcupacao.ultimo=3761;intervaloOcupacao.parcial=false;
  intervaloConsumo.anterior=2;intervaloConsumo.inicio=200;intervaloConsumo.ultimo=260;intervaloConsumo.parcial=true;
  formatarTelegramPadrao(compacto,"11/11/2026 10:00:00 UTC-3");
- assert(strstr(compacto.texto,"Vaga: ocupada\nDuracao da ocupacao: 1 h 01 min 01 s\n11/11/2026 10:00:00 UTC-3\nConsumo: Carregando\nDuracao do consumo: 0 h 01 min 00 s - parcial"));
+ assert(!strcmp(compacto.texto,"11/11/2026 10:00:00 UTC-3\nVaga: ocupada\nDuracao da ocupacao: 1 h 01 min 01 s\nConsumo: Carregando\nDuracao do consumo: 0 h 01 min 00 s - parcial"));
  unsigned linhas=1;for(const char *p=compacto.texto;*p;++p)if(*p=='\n')++linhas;
  assert(linhas==5&&!strchr(compacto.texto,'('));
  puts("OK: Telegram, duracoes, deduplicacao e identificacao de trecho parcial.");

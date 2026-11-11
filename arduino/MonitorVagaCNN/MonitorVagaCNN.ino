@@ -2528,8 +2528,8 @@ void formatarTelegramPadrao(AvisoTelegram &a,const char *data) {
     if(a.consumo<0 && (!duracaoConsumo.id || duracaoConsumo.id==duracaoConsumoEnviada))snprintf(consumo,sizeof(consumo),"indisponivel");
     else duracao(a.consumo==1,intervaloConsumo,duracaoConsumo,duracaoConsumoEnviada,consumo,sizeof(consumo),a.duracaoConsumoId);
     const char *circuito=a.consumo==1?"Carregando":a.consumo==0?"Abaixo do limiar":"Indisponivel";
-    snprintf(a.texto,sizeof(a.texto),"Vaga: %s\nDuracao da ocupacao: %s\n%s\nConsumo: %s\nDuracao do consumo: %s",
-        nomeEstado(a.estado),ocupacao,data,circuito,consumo);
+    snprintf(a.texto,sizeof(a.texto),"%s\nVaga: %s\nDuracao da ocupacao: %s\nConsumo: %s\nDuracao do consumo: %s",
+        data,nomeEstado(a.estado),ocupacao,circuito,consumo);
 }
 void anexarDuracoesTelegram(AvisoTelegram &a) {
     auto anexar=[&](const DuracaoEncerrada &d,uint32_t enviada,const char *nome,uint32_t &id){

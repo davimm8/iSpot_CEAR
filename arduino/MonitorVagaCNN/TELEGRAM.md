@@ -158,7 +158,7 @@ indicadores antigos como atuais. Nenhuma credencial é incluída no diagnóstico
 
 ## Formato padrão compacto
 
-São cinco linhas: vaga, duração da ocupação, horário original da decisão,
+São cinco linhas: horário original da decisão, vaga, duração da ocupação,
 consumo e duração do consumo. Não inclui amperagem, observações entre parênteses
 nem horários de início/fim dos intervalos. O formato teste mantém os detalhes.
 Uma duração encerrada ainda não comunicada tem prioridade, identificada por
