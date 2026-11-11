@@ -1,5 +1,10 @@
 # Quando o firmware envia ao Telegram
 
+**Auditoria histórica:** estes fluxogramas representam o commit 740c00d.
+A implementação posterior passou a preservar eventos em FIFO e adicionou envio
+manual. Consulte `arduino/MonitorVagaCNN/FILA_TELEGRAM.md` para o funcionamento
+atual. Não use estes diagramas antigos como descrição da nova fila.
+
 Auditoria de 11/11/2026 do arquivo `arduino/MonitorVagaCNN/MonitorVagaCNN.ino`.
 Base Git: `740c00d`. SHA-256 do arquivo analisado:
 `2F3C676BFCC2D591FADC2DD99835EE797EE338224CBCA4552D03186A0B432856`.

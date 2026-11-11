@@ -1,5 +1,10 @@
 # CNN com Telegram
 
+**Documentação histórica:** a lógica de revisões abaixo foi substituída pela
+fila de eventos. Consulte **[FILA_TELEGRAM.md](FILA_TELEGRAM.md)** para a versão
+atual e o botão manual com confirmação. Avisos aceitos não expiram nem são
+cancelados por mudanças posteriores.
+
 O mesmo sketch agora envia automaticamente o primeiro estado estavel e mudancas
 posteriores ao grupo configurado. Preserva o modelo e seus limiares. A integracao
 do sensor acrescenta consumo eletrico e suas transicoes; veja CORRENTE.md.
