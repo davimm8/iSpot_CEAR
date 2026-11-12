@@ -41,6 +41,7 @@ constexpr unsigned OBSOLETO_MS=30000,TG_ESTAVEL_MS=10000,TG_LIVRE_MS=60000,TG_IN
 constexpr size_t JPEG_CAP=262144,TG_FOTOS_MAX=262144,TG_RESERVA_PSRAM=32768;
 constexpr int pdTRUE=1,WL_CONNECTED=3,MALLOC_CAP_SPIRAM=1,MALLOC_CAP_8BIT=2;
 int mutexDados=0,filaAvisos=0,atividadeCorrente=0;
+time_t atividadeCorrenteUTC=1800000000;
 uint32_t tick=0;unsigned falhasHTTP=0,chamadasHTTP=0;bool incerta=false,erroPermanente=false,semMemoria=false,filaFalha=false;
 int wifiEstado=WL_CONNECTED;unsigned esperasWifi=0;
 IntervaloObservado intervaloOcupacao,intervaloConsumo;
@@ -77,14 +78,17 @@ void drenar(){try{tarefaTelegramCNN(nullptr);}catch(const std::runtime_error&){}
 # Declaracao anterior ao helper drenar.
 globals=globals.replace('void drenar(){','void tarefaTelegramCNN(void*);\nvoid drenar(){')
 tests=r'''
-void passo(uint32_t t,Estado e,int consumo){tick=t;situacao.estado=e;atividadeCorrente=consumo;situacao.recebidoEm=situacao.diferenteEm=t;atualizarTelegramCNN(t);}
+void passo(uint32_t t,Estado e,int consumo){tick=t;situacao.estado=e;if(consumo!=atividadeCorrente)atividadeCorrenteUTC=1800000000+t/1000;atividadeCorrente=consumo;situacao.instante=1800000000+t/1000;situacao.recebidoEm=situacao.diferenteEm=t;atualizarTelegramCNN(t);}
 int main(){
  // Livre inicial; depois ocupada, livre e consumo. Nada foi transmitido ainda.
  passo(1000,Estado::Livre,0);passo(61000,Estado::Livre,0);assert(fila.size()==1);
+ assert(fila.front().eventoUTC==1800000001); // Deteccao, 60 s antes da preparacao.
+ std::string legendaInicial=fila.front().texto;
  auto fotoInicial=fila.front().foto;assert(fotoInicial[0]==10);fotoPainel[0]=99;
  passo(62000,Estado::Ocupada,0);passo(72000,Estado::Ocupada,0);assert(fila.size()==2);
  passo(73000,Estado::Livre,0);passo(133000,Estado::Livre,0);assert(fila.size()==3);
  passo(136000,Estado::Livre,1);assert(fila.size()==4);
+ assert(fila.back().eventoUTC==1800000136); // Transicao eletrica, nao horario da vaga.
  assert(fotoInicial[0]==10&&fila[1].foto[0]==99); // Copias independentes.
  // Fila cheia recusa o novo, sem substituir os quatro eventos aceitos.
  passo(139000,Estado::Livre,0);assert(fila.size()==4&&tgRecusas==1);
@@ -92,6 +96,7 @@ int main(){
  tgRevisao+=100;telegramFormatoTeste=true;tick+=120000;wifiEstado=0;
  falhasHTTP=3;drenar();
  assert(entregues.size()==4&&tgPendentes==0&&tgFotosBytes==0);
+ assert(entregues.front()==legendaInicial); // Espera, novas imagens e retries nao alteram horario.
  assert(entregues[0].find("Vaga: livre")!=std::string::npos);
  assert(entregues[1].find("Vaga: ocupada")!=std::string::npos);
  assert(entregues[2].find("Consumo: Abaixo do limiar")!=std::string::npos);

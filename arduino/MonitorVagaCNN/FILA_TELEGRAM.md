@@ -1,5 +1,19 @@
 # Telegram: eventos preservados e envio manual
 
+## Horário da legenda
+
+O automático registra o horário da detecção visual que inicia a estabilidade,
+antes dos 10/60/120 s, e mantém esse horário na fila e nas tentativas. Para
+mudança apenas do consumo, usa o instante da confirmação das três janelas;
+para aviso apenas de duração encerrada, o fim do intervalo. Se vaga e consumo
+mudarem juntos, prioriza a detecção visual. Não é possível conhecer o instante
+físico exato entre duas capturas. A foto é a disponível quando o aviso é aceito,
+podendo ser posterior ao horário de detecção. No manual, usa o horário da
+última imagem válida. Sem relógio válido na detecção, informa horário não
+sincronizado; não substitui depois pelo horário de envio.
+O horário que o próprio aplicativo Telegram coloca fora da legenda continua
+sendo o de publicação, independentemente desse registro do firmware.
+
 Esta versão substitui o cancelamento por revisão descrito na auditoria
 `docs/telegram` do commit 740c00d. Os tempos visuais continuam em 10 s ocupada,
 60 s livre e 120 s inconclusiva no Teste. Corrente usa três janelas de confirmação

@@ -18,6 +18,8 @@ stub=r'''
 #include <cstdio>
 #include <stdexcept>
 #include <atomic>
+#include <ctime>
+time_t atividadeCorrenteUTC=0;
 using std::isfinite;
 using TickType_t=uint32_t;
 using portMUX_TYPE=int;

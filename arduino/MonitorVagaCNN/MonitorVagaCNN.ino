@@ -240,6 +240,7 @@ struct AvisoTelegram {
     uint8_t *foto=nullptr;
     size_t tamanho=0;
     uint32_t revisao=0,criado=0;
+    time_t eventoUTC=0;
     Estado estado=Estado::Inconclusiva;
     uint32_t geracao=0;
     int consumo=-1;
@@ -248,6 +249,7 @@ struct AvisoTelegram {
     char texto[950]={};
 };
 QueueHandle_t filaAvisos=nullptr;
+time_t atividadeCorrenteUTC=0; // Momento da confirmacao da transicao eletrica.
 std::atomic<bool> tgBloqueado{false};
 std::atomic<unsigned> tgPendentes{0},tgRecusas{0},tgIncertos{0};
 std::atomic<size_t> tgFotosBytes{0};
@@ -1858,6 +1860,7 @@ void atualizarTelegramCNN(uint32_t agora) {
     static bool temCandidato=false;static Estado candidato=Estado::Inconclusiva;
     static uint32_t inicio=0,geracao=0,tentativa=0;
     static int ultimoEstado=-1,ultimoConsumo=-2;
+    static time_t inicioUTC=0;
     static uint32_t ultimoContexto=0;
     static uint32_t duracaoOcupacaoVista=0,duracaoConsumoVista=0;
     Situacao s;
@@ -1884,6 +1887,7 @@ void atualizarTelegramCNN(uint32_t agora) {
     int consumo=atividadeCorrente;
     if(!temCandidato || estado!=candidato || geracao!=s.geracao){
         candidato=estado;geracao=s.geracao;inicio=agora;temCandidato=true;
+        inicioUTC=visual?s.instante:time(nullptr);
         ++tgRevisao;
     }
     // Deduplica por ACEITACAO na fila, nao por entrega: estados intermediarios
@@ -1900,7 +1904,15 @@ void atualizarTelegramCNN(uint32_t agora) {
     if(!tgDiagnostico.novo){tgDiagnostico.preparo="Estado já comunicado; aguardando mudança ou duração encerrada";return;}
     if(agora-inicio<minimo || agora-tentativa<2000)return;
     tentativa=agora;
-    const char *erro=enfileirarTelegram(s,visual,estado,consumo,agora);
+    Situacao evento=s;
+    // Horario da deteccao que originou o aviso, nao da foto mais recente apos
+    // a estabilidade. A legenda e congelada na fila junto com a foto.
+    if(ultimoEstado!=(int)estado || ultimoContexto!=contexto)evento.instante=inicioUTC;
+    else if(consumo>=0 && ultimoConsumo!=consumo)evento.instante=atividadeCorrenteUTC;
+    else evento.instante=std::max(
+        !duracaoOcupacao.parcial&&duracaoOcupacao.id!=duracaoOcupacaoVista?duracaoOcupacao.fimUTC:0u,
+        !duracaoConsumo.parcial&&duracaoConsumo.id!=duracaoConsumoVista?duracaoConsumo.fimUTC:0u);
+    const char *erro=enfileirarTelegram(evento,visual,estado,consumo,agora);
     if(erro){tgDiagnostico.preparo=erro;return;}
     ultimoEstado=(int)estado;ultimoContexto=contexto;
     if(consumo>=0)ultimoConsumo=consumo;
@@ -1912,6 +1924,7 @@ const char *enfileirarTelegram(const Situacao &s,bool visual,Estado estado,int c
     if(!tgPronto)return recusar("Telegram nao inicializado");
     if(tgPendentes>=TG_FILA_MAX)return recusar("Fila cheia; novo aviso nao foi aceito");
     AvisoTelegram a{};a.criado=agora;a.revisao=++tgRevisao;a.estado=estado;a.geracao=s.geracao;a.consumo=consumo;
+    a.eventoUTC=s.instante;
     a.contexto=contextoTelegram(s.roi);
     const char *motivo=visual?s.motivo:"sem_imagem_atual_valida";
     if(visual){
@@ -1928,7 +1941,7 @@ const char *enfileirarTelegram(const Situacao &s,bool visual,Estado estado,int c
         if(!corresponde){free(a.foto);return recusar("Foto mudou durante a copia; aviso nao aceito");}
     }
     char data[48]="horario nao sincronizado";
-    time_t instante=visual?s.instante:time(nullptr);
+    time_t instante=a.eventoUTC;
     if(instante>1700000000){instante-=3*3600;struct tm tmLocal;gmtime_r(&instante,&tmLocal);strftime(data,sizeof(data),"%d/%m/%Y %H:%M:%S UTC-3",&tmLocal);}
     if(visual)snprintf(a.texto,sizeof(a.texto),
         "Vaga: %s\nMotivo: %s\nDecisao: %s\nQuadro: %lu\nPontuacao CNN ocupada: %.4f\nModelo: %s\nROI x/y/w/h: %.4f/%.4f/%.4f/%.4f\nFoto completa usada nesta analise. Estado da bateria nao inferido.",
@@ -2221,7 +2234,9 @@ void atualizarAtividadeCorrente(const LeituraCorrente &l,uint32_t agora) {
     if(candidato<0){candidatoCorrente=-1;confirmacoesCorrente=0;return;}
     if(candidato!=candidatoCorrente){candidatoCorrente=candidato;confirmacoesCorrente=0;}
     if(confirmacoesCorrente<3)++confirmacoesCorrente;
-    if(confirmacoesCorrente>=3)atividadeCorrente=candidato;
+    if(confirmacoesCorrente>=3 && atividadeCorrente!=candidato){
+        atividadeCorrente=candidato;atividadeCorrenteUTC=time(nullptr);
+    }
 }
 // CORRENTE_LOGICA_END
 const char *motivoCorrente(const LeituraCorrente &l,uint32_t agora) {
