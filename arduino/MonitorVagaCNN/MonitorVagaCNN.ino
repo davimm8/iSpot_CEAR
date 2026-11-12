@@ -912,6 +912,7 @@ summary{cursor:pointer;font-weight:600}.statusline{overflow-wrap:anywhere}
 <header><div><span class="eyebrow">Fluxo · Monitoramento local</span><h1>Vaga e consumo elétrico</h1><small>Câmera, sensor de corrente e notificações em uma ESP32.</small></div>
 <nav class="actions" aria-label="Seções"><a href="#cameraSection">Câmera</a><a href="#medicao">Medição</a><a href="#coletaSection">Coleta</a></nav></header>
 <p id="connection" class="statusline" role="status">Conectando ao painel da ESP32…</p>
+<p id="wifiRssi" class="statusline">RSSI ESP ↔ roteador: — dBm</p>
 <section class="summary" aria-label="Resumo do sistema">
 <div class="card"><small>VAGA</small><strong id="vagaEstado">Aguardando</strong><small id="vagaDetalhe">Aguardando análise da câmera.</small></div>
 <div class="card"><small>CIRCUITO DO CARREGADOR</small><strong id="consumoEstado">Aguardando</strong><small id="consumoDetalhe">Aguardando uma leitura válida.</small></div>
@@ -1154,6 +1155,8 @@ function mostrarCondicoesTelegram(s){
 }
 // TELEGRAM_TABELA_END
 function mostrarResumo(s){
+  const rssi=s.diagnostico?.rssi_dbm;
+  el('wifiRssi').textContent='RSSI ESP ↔ roteador: '+(Number.isFinite(rssi)&&rssi<0?rssi:'—')+' dBm';
   if(Number.isFinite(s.limiar_livre)&&Number.isFinite(s.limiar_ocupada)){
     const livre=(s.limiar_livre*100).toFixed(1),ocupada=(s.limiar_ocupada*100).toFixed(1);
     el('cnnEmUso').textContent='Em uso: livre < '+livre+'%; ocupada ≥ '+ocupada+'%. Faixa inconclusiva: '+((s.limiar_ocupada-s.limiar_livre)*100).toFixed(1)+' pontos percentuais.';
@@ -1169,6 +1172,7 @@ function mostrarResumo(s){
   el('telegramDetalhe').textContent=s.telegram_ok+' entregas · '+s.telegram_erros+' erros · '+s.telegram;
 }
 function semComunicacao(mensagem){
+  el('wifiRssi').textContent='RSSI ESP ↔ roteador: — dBm';
   el('telegramCondicoes').replaceChildren();
   el('telegramPreparo').textContent='Sem diagnóstico recente. Aguardando comunicação com a ESP32.';
   // Uma falha do status da camera nao invalida a rota independente do sensor.
