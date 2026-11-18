@@ -8,7 +8,7 @@ root=Path(__file__).resolve().parents[1]
 src=(root/'arduino/MonitorVagaCNN/MonitorVagaCNN.ino').read_text(encoding='utf-8')
 logic=src.split('// LIMIARES_CNN_BEGIN')[1].split('// LIMIARES_CNN_END')[0]
 logic=next(l for l in src.splitlines() if l.startswith('struct LimiaresCNN'))+'\n'+logic
-load=src.split('void carregarRoi() {')[1].split('String identidade=')[0]
+load=src.split('void carregarRoi() {')[1].split('BancoRegioes salvo;')[0]
 stub=r'''
 #include <cmath>
 #include <cassert>

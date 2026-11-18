@@ -152,6 +152,16 @@ using XmlFields = onvif_xml::Fields;
 enum class Estado : uint8_t { Inconclusiva, Livre, Ocupada };
 struct LimiaresCNN { float livre=modelo::LIMIAR_LIVRE,ocupada=modelo::LIMIAR_OCUPADA; };
 struct Roi { float x=0, y=0, w=1, h=1; };
+// ROI_TREINO: metadados 2026-10-29_08-35-03_647192_4bacfaaf.json.
+constexpr Roi ROI_TREINO{0.3220626f,0.0859862f,0.3594998f,0.9140138f};
+constexpr unsigned ROI_HIST_MAX=8;
+struct RegiaoSalva { Roi roi;uint32_t utc=0;uint16_t largura=640,altura=480;char nome[64]={}; };
+struct BancoRegioes {
+    uint32_t versao=1,revisao=1,quantidade=1,ativa=0;
+    RegiaoSalva regioes[ROI_HIST_MAX+1]; // 0: treinamento, nunca removido.
+};
+BancoRegioes bancoRegioes;
+bool bancoRegioesPersistido=false;
 struct Situacao {
     Roi roi;
     LimiaresCNN limiares;
@@ -414,6 +424,11 @@ Estado confirmar(Estado e);
 void servirStatus();
 void servirImagem(bool recorte);
 void salvarRoi();
+bool bancoRegioesValido(const BancoRegioes &b);
+void adicionarRegiao(BancoRegioes &b,const RegiaoSalva &r);
+bool persistirRegioes(const BancoRegioes &b);
+void aplicarRegiao(const BancoRegioes &b);
+void restaurarRegiao();
 void controlarColeta();
 void consultarColeta();
 void servirParColeta();
@@ -540,12 +555,26 @@ void carregarRoi() {
     if(nvsOK && preferencias.getBytesLength("cnn_lim") == sizeof(limites) &&
        preferencias.getBytes("cnn_lim",&limites,sizeof(limites))==sizeof(limites) && limiaresValidos(limites))
         situacao.limiares=limites;
-    String identidade=String(CAMERA_HOST)+":"+CAMERA_HTTP_PORT+"/"+CAMERA_PROFILE;
-    Roi r;
-    if(nvsOK && preferencias.getString("camera","")==identidade &&
-       preferencias.getBytesLength("roi")==sizeof(r) && preferencias.getBytes("roi",&r,sizeof(r))==sizeof(r) && roiValida(r)) {
-        situacao.roi=r;situacao.roiConfirmada=true;
+    BancoRegioes salvo;
+    if(nvsOK && preferencias.getBytesLength("roi_banco")==sizeof(salvo) &&
+       preferencias.getBytes("roi_banco",&salvo,sizeof(salvo))==sizeof(salvo) && bancoRegioesValido(salvo)){
+        bancoRegioes=salvo;bancoRegioesPersistido=true;
+    }else{
+        bancoRegioes=BancoRegioes{};
+        bancoRegioes.regioes[0].roi=ROI_TREINO;
+        snprintf(bancoRegioes.regioes[0].nome,64,"Treinamento 29/10/2026 - 96x183");
+        // Migra a antiga selecao sem depender do IP; preserva-a no historico.
+        Roi anterior;
+        if(nvsOK && preferencias.getBytesLength("roi")==sizeof(anterior) &&
+           preferencias.getBytes("roi",&anterior,sizeof(anterior))==sizeof(anterior) && roiValida(anterior)){
+            bancoRegioes.regioes[1].roi=anterior;
+            bancoRegioes.regioes[1].largura=bancoRegioes.regioes[1].altura=0;
+            snprintf(bancoRegioes.regioes[1].nome,64,"Regiao anterior - migrada");bancoRegioes.quantidade=2;
+        }
+        // Primeira atualizacao: treinamento ativo, conforme solicitado.
+        bancoRegioesPersistido=persistirRegioes(bancoRegioes);
     }
+    situacao.roi=bancoRegioes.regioes[bancoRegioes.ativa].roi;situacao.roiConfirmada=true;
 }
 void manterWifi(uint32_t agora) {
     static uint32_t tentativa=0;static bool anunciou=false;
@@ -758,6 +787,19 @@ void servirStatus() {
         cJSON_AddNumberToObject(diag,"rssi_dbm",WiFi.RSSI());
     }
     cJSON *r=cJSON_AddObjectToObject(j,"roi");cJSON_AddNumberToObject(r,"x",s.roi.x);cJSON_AddNumberToObject(r,"y",s.roi.y);cJSON_AddNumberToObject(r,"w",s.roi.w);cJSON_AddNumberToObject(r,"h",s.roi.h);
+    cJSON *b=cJSON_AddObjectToObject(j,"regioes");
+    if(b){
+        cJSON_AddBoolToObject(b,"salvo",bancoRegioesPersistido);
+        cJSON_AddNumberToObject(b,"ativa",bancoRegioes.ativa);cJSON_AddNumberToObject(b,"revisao",bancoRegioes.revisao);
+        cJSON *lista=cJSON_AddArrayToObject(b,"itens");
+        if(lista)for(unsigned i=0;i<bancoRegioes.quantidade;++i){
+            const auto &v=bancoRegioes.regioes[i];cJSON *item=cJSON_CreateObject();if(!item)break;
+            cJSON_AddNumberToObject(item,"id",i);cJSON_AddStringToObject(item,"nome",v.nome);
+            cJSON_AddNumberToObject(item,"utc",v.utc);cJSON_AddNumberToObject(item,"largura",v.largura);cJSON_AddNumberToObject(item,"altura",v.altura);
+            cJSON_AddNumberToObject(item,"x",v.roi.x);cJSON_AddNumberToObject(item,"y",v.roi.y);cJSON_AddNumberToObject(item,"w",v.roi.w);cJSON_AddNumberToObject(item,"h",v.roi.h);
+            cJSON_AddItemToArray(lista,item);
+        }
+    }
     char *body=cJSON_PrintUnformatted(j);cJSON_Delete(j);if(!body){servidor.send(503);return;}
     servidor.sendHeader("Cache-Control","no-store");servidor.send(200,"application/json",body);free(body);
 }
@@ -779,6 +821,50 @@ void servirImagem(bool recorte) {
     if(recorte)servidor.sendHeader("Content-Disposition","attachment; filename=amostra.pgm");
     servidor.send_P(200,recorte?"image/x-portable-graymap":"image/jpeg",(const char *)copy,n+prefix);free(copy);
 }
+// ROI_BANCO_BEGIN
+bool bancoRegioesValido(const BancoRegioes &b){
+    if(b.versao!=1||!b.quantidade||b.quantidade>ROI_HIST_MAX+1||b.ativa>=b.quantidade)return false;
+    const Roi &t=b.regioes[0].roi;
+    if(t.x!=ROI_TREINO.x||t.y!=ROI_TREINO.y||t.w!=ROI_TREINO.w||t.h!=ROI_TREINO.h)return false;
+    for(unsigned i=0;i<b.quantidade;++i)
+        if(!roiValida(b.regioes[i].roi)||!memchr(b.regioes[i].nome,0,sizeof(b.regioes[i].nome)))return false;
+    return true;
+}
+bool persistirRegioes(const BancoRegioes &b){
+    return nvsOK && bancoRegioesValido(b) && preferencias.putBytes("roi_banco",&b,sizeof(b))==sizeof(b);
+}
+void adicionarRegiao(BancoRegioes &b,const RegiaoSalva &r){
+    if(b.quantidade==ROI_HIST_MAX+1){
+        for(unsigned i=1;i<ROI_HIST_MAX;++i)b.regioes[i]=b.regioes[i+1];
+        --b.quantidade;
+    }
+    b.ativa=b.quantidade;b.regioes[b.quantidade++]=r;++b.revisao;
+}
+// ROI_BANCO_END
+void aplicarRegiao(const BancoRegioes &b){
+    bancoRegioes=b;bancoRegioesPersistido=true;
+    xSemaphoreTake(mutexDados,portMAX_DELAY);situacao.roi=b.regioes[b.ativa].roi;
+    situacao.roiConfirmada=true;++situacao.geracao;situacao.estado=Estado::Inconclusiva;
+    situacao.motivo="ROI_alterada";situacao.amostraValida=false;xSemaphoreGive(mutexDados);
+}
+void restaurarRegiao(){
+    if(!autorizar(true))return;
+    if(servidor.arg("confirmacao")!="RESTAURAR"){servidor.send(400,"text/plain","Confirme a restauracao.");return;}
+    String id=servidor.arg("id"),rev=servidor.arg("revisao");char *fim;
+    unsigned long indice=strtoul(id.c_str(),&fim,10);
+    if(id.isEmpty()||*fim||indice>=bancoRegioes.quantidade){servidor.send(400,"text/plain","Regiao invalida.");return;}
+    unsigned long revisao=strtoul(rev.c_str(),&fim,10);
+    if(rev.isEmpty()||*fim||revisao!=bancoRegioes.revisao){servidor.send(409,"text/plain","Historico mudou. Atualize a pagina.");return;}
+    if(coletaAtiva){servidor.send(409,"text/plain","Desabilite a coleta antes de restaurar a regiao.");return;}
+    const auto &r=bancoRegioes.regioes[indice];
+    xSemaphoreTake(mutexDados,portMAX_DELAY);unsigned w=situacao.largura,h=situacao.altura;xSemaphoreGive(mutexDados);
+    if(w&&h&&r.largura&&r.altura&&(w!=r.largura||h!=r.altura)){
+        servidor.send(409,"text/plain","Resolucao atual difere da origem desta regiao. Confira a camera.");return;
+    }
+    BancoRegioes b=bancoRegioes;b.ativa=indice;++b.revisao;
+    if(!persistirRegioes(b)){servidor.send(500,"text/plain","Falha ao salvar. Regiao ativa preservada.");return;}
+    aplicarRegiao(b);servidor.send(200,"text/plain","Regiao restaurada e salva. Aguarde novas imagens.");
+}
 void salvarRoi() {
     if(!autorizar(true))return;
     if(servidor.arg("confirmacao")!="ALTERAR"){
@@ -791,10 +877,13 @@ void salvarRoi() {
     unsigned ah=0;
     if(!dimensoesRecorte(w,h,r,ah)){servidor.send(400,"text/plain","ROI exige largura original >=96 e altura proporcional entre 32 e 192 pixels. Ajuste a selecao.");return;}
     if(coletaAtiva){servidor.send(409,"text/plain","Desabilite a coleta antes de alterar a ROI.");return;}
-    String identidade=String(CAMERA_HOST)+":"+CAMERA_HTTP_PORT+"/"+CAMERA_PROFILE;
-    if(!nvsOK || preferencias.putBytes("roi",&r,sizeof(r))!=sizeof(r) || !preferencias.putString("camera",identidade)) {servidor.send(500,"text/plain","Falha ao salvar ROI");return;}
-    xSemaphoreTake(mutexDados,portMAX_DELAY);situacao.roi=r;situacao.roiConfirmada=true;++situacao.geracao;
-    situacao.estado=Estado::Inconclusiva;situacao.motivo="ROI_alterada";situacao.amostraValida=false;xSemaphoreGive(mutexDados);
+    BancoRegioes b=bancoRegioes;RegiaoSalva nova;nova.roi=r;nova.largura=w;nova.altura=h;
+    time_t utc=time(nullptr);nova.utc=utc>=1700000000?utc:0;
+    String nome=servidor.arg("nome");nome.trim();if(nome.isEmpty())nome="Regiao manual";
+    if(nome.length()>63){servidor.send(400,"text/plain","Nome deve ter ate 63 bytes.");return;}
+    snprintf(nova.nome,sizeof(nova.nome),"%s",nome.c_str());adicionarRegiao(b,nova);
+    if(!persistirRegioes(b)){servidor.send(500,"text/plain","Falha ao salvar. Regiao ativa preservada.");return;}
+    aplicarRegiao(b);
     servidor.send(200,"text/plain","ROI salva. Aguarde a proxima captura; mudanca de enquadramento exige revalidar o modelo.");
 }
 void configurarPainel() {
@@ -868,6 +957,7 @@ void configurarPainel() {
     servidor.on("/frame.jpg",HTTP_GET,[]{servirImagem(false);});
     servidor.on("/sample.pgm",HTTP_GET,[]{servirImagem(true);});
     servidor.on("/api/roi",HTTP_POST,salvarRoi);
+    servidor.on("/api/roi/restaurar",HTTP_POST,restaurarRegiao);
     servidor.on("/api/coleta",HTTP_POST,controlarColeta);
     servidor.on("/api/coleta",HTTP_GET,consultarColeta);
     servidor.on("/api/coleta/par",HTTP_GET,servirParColeta);
@@ -959,8 +1049,16 @@ summary{cursor:pointer;font-weight:600}.statusline{overflow-wrap:anywhere}
 <div class="notice">Alterar a região compromete a validade do treinamento atual. Será necessário revalidar o modelo e, se preciso, treinar novamente.</div>
 <p id="roiBloqueio">Edição bloqueada.</p>
 <button id="roiDesbloquear">Desbloquear edição</button>
+<label for="roiNome">Nome da nova região no histórico</label><input id="roiNome" maxlength="63" placeholder="Ex.: enquadramento de novembro">
 <button id="save" disabled>Salvar nova região</button><button id="roiCancelar" disabled>Cancelar / bloquear</button>
 </details>
+<h3>Região do treinamento e histórico</h3>
+<p>Treinamento: 640 × 480 → 96 × 183. Restaurar coordenadas exige que a câmera mantenha a posição e o enquadramento usados na coleta.</p>
+<button id="roiTreino">Restaurar região do treinamento</button>
+<label for="roiHistorico">Regiões salvas</label><select id="roiHistorico"></select>
+<button id="roiRestaurar">Restaurar selecionada</button>
+<p id="roiHistoricoInfo" role="status">Aguardando histórico.</p>
+<small>Treinamento preservado permanentemente e até 8 regiões anteriores. Ao salvar a nona região manual, a mais antiga sai do histórico.</small>
 <p><a href="/sample.pgm">Baixar entrada da CNN (PGM)</a></p>
 <p class="helper">Mantenha o enquadramento e a região usados no treinamento. Não altere a seleção durante uma sessão de coleta.</p>
 <details><summary>Detalhes da região</summary><p id="roi" class="data"></p><p class="helper">Largura original mínima: 96 pixels. Saída com largura 96 e altura proporcional de 32 a 192, sem deformação.</p></details>
@@ -1022,7 +1120,7 @@ document.getElementById('roiAvancada').addEventListener('toggle',()=>{if(!docume
 document.getElementById('save').onclick=async()=>{
  if(!roiDesbloqueada||!confirm('Salvar esta nova região? O modelo precisará ser revalidado para este recorte.'))return;
  const b=document.getElementById('save');b.disabled=true;
- try{const r=await fetch('/api/roi',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams({...roi,confirmacao:'ALTERAR'})});
+ try{const r=await fetch('/api/roi',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams({...roi,nome:document.getElementById('roiNome').value,confirmacao:'ALTERAR'})});
  document.getElementById('msg').textContent=await r.text();
  if(r.ok){roiSalva={...roi};bloquearRoi();document.getElementById('roiAvancada').open=false}
  }catch(e){document.getElementById('msg').textContent=e.message}finally{b.disabled=!roiDesbloqueada}
@@ -1034,6 +1132,35 @@ document.getElementById('manual').onclick=()=>{
  setTimeout(()=>URL.revokeObjectURL(url),60000);
  document.getElementById('msg').textContent='Download do JPEG exibido solicitado. Confira os downloads do navegador.';
 };
+// ROI_HISTORICO_UI_BEGIN
+let regioesConhecidas=null,regioesRevisao=null,restaurandoRegiao=false;
+function mostrarRegioes(b){
+ if(!b)return;regioesConhecidas=b;
+ const lista=document.getElementById('roiHistorico');
+ if(regioesRevisao!==b.revisao){
+   const anterior=lista.value;lista.replaceChildren();
+   for(const r of b.itens){const o=document.createElement('option');o.value=String(r.id);
+     const data=r.utc?' · '+new Date(r.utc*1000).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}):'';
+     o.textContent=r.nome+data+(r.id===b.ativa?' · EM USO':'');lista.appendChild(o)}
+   lista.value=b.itens.some(r=>String(r.id)===anterior)?anterior:String(b.ativa);regioesRevisao=b.revisao;
+ }
+ const ativa=b.itens.find(r=>r.id===b.ativa);
+ document.getElementById('roiHistoricoInfo').textContent=(b.salvo?'Salvo na ESP. ':'ATENÇÃO: banco não persistido; confira a memória. ')+(ativa?'Em uso: '+ativa.nome:'');
+}
+async function restaurarRegiaoPainel(id){
+ if(restaurandoRegiao||!regioesConhecidas)return;
+ const r=regioesConhecidas.itens.find(v=>v.id===id);if(!r)return;
+ if(!confirm('Restaurar "'+r.nome+'"? Confirme que a câmera mantém o enquadramento correspondente.'))return;
+ restaurandoRegiao=true;const revisao=regioesConhecidas.revisao;
+ try{const res=await fetch('/api/roi/restaurar',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams({id,revisao,confirmacao:'RESTAURAR'})});
+   document.getElementById('msg').textContent=await res.text();
+   if(res.ok){roi={x:r.x,y:r.y,w:r.w,h:r.h};roiSalva={...roi};bloquearRoi();desenhar();regioesRevisao=null}
+ }catch(e){document.getElementById('msg').textContent='Não foi possível confirmar a restauração: '+e.message}
+ finally{restaurandoRegiao=false}
+}
+document.getElementById('roiTreino').onclick=()=>restaurarRegiaoPainel(0);
+document.getElementById('roiRestaurar').onclick=()=>restaurarRegiaoPainel(Number(document.getElementById('roiHistorico').value));
+// ROI_HISTORICO_UI_END
 document.getElementById('telegramAplicar').onclick=async()=>{
  try{const r=await fetch('/api/telegram/formato',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams({formato:document.getElementById('telegramFormato').value})});
  document.getElementById('telegramMensagem').textContent=await r.text();
@@ -1157,6 +1284,7 @@ function mostrarCondicoesTelegram(s){
 }
 // TELEGRAM_TABELA_END
 function mostrarResumo(s){
+  mostrarRegioes(s.regioes);
   const rssi=s.diagnostico?.rssi_dbm;
   el('wifiRssi').textContent='RSSI ESP ↔ roteador: '+(Number.isFinite(rssi)&&rssi<0?rssi:'—')+' dBm';
   if(Number.isFinite(s.limiar_livre)&&Number.isFinite(s.limiar_ocupada)){
