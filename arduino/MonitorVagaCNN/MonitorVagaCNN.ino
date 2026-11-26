@@ -277,7 +277,8 @@ struct DiagnosticoTelegram {
     bool avaliado=false,permitido=false,confirmado=false,novo=false,estavel=false,liberado=false;
     bool novidadeAvaliada=false;
     uint8_t passo=2;
-    uint32_t decorrido=0,minimo=0;
+    uint32_t decorrido=0,minimo=0,reinicios=0;
+    const char *reinicio="Nenhum reinicio da confirmacao";
     const char *preparo="Aguardando avaliação";
     const char *acao="Aguarde uma leitura do sistema.";
 } tgDiagnostico;
@@ -801,6 +802,8 @@ void servirStatus() {
         cJSON_AddNumberToObject(tg,"passo",tgDiagnostico.passo);
         cJSON_AddBoolToObject(tg,"novidade_avaliada",tgDiagnostico.novidadeAvaliada);
         cJSON_AddStringToObject(tg,"acao",tgDiagnostico.acao);
+        cJSON_AddNumberToObject(tg,"reinicios",tgDiagnostico.reinicios);
+        cJSON_AddStringToObject(tg,"ultimo_reinicio",tgDiagnostico.reinicio);
     }
     cJSON_AddNumberToObject(j,"age_ms",millis()-s.recebidoEm);
     cJSON_AddNumberToObject(j,"download_ms",s.downloadMs);cJSON_AddNumberToObject(j,"decode_ms",s.decodeMs);
@@ -1115,6 +1118,8 @@ summary{cursor:pointer;font-weight:600}.statusline{overflow-wrap:anywhere}
 <small>Usa a última foto válida, sem solicitar uma nova captura. Requer confirmação. Não aguarda o temporizador de envio automático.</small>
 <h3 id="telegramResultado">Aguardando diagnóstico</h3>
 <p id="telegramPreparo" role="status"></p>
+<p id="telegramConexao">Navegador ↔ ESP: aguardando resposta.</p>
+<p id="telegramConfirmacao"></p>
 <ol id="telegramCondicoes" style="list-style:none;padding:0"></ol>
 <p><strong>O que fazer:</strong> <span id="telegramAcao">Aguarde dados da ESP.</span></p>
 <hr><p id="telegramTransporte"></p><p id="telegramUltimo"></p>
@@ -1295,6 +1300,8 @@ function mostrarCorrente(l){
 // TELEGRAM_TABELA_BEGIN
 function mostrarCondicoesTelegram(s){
   const c=s.telegram_condicoes,corpo=el('telegramCondicoes');corpo.replaceChildren();
+  el('telegramConexao').textContent='✓ Navegador ↔ ESP: conectado · diagnóstico atualizado às '+new Date().toLocaleTimeString();
+  el('telegramConexao').style.color='#5be6b0';
   if(!c){el('telegramResultado').textContent='SEM DIAGNÓSTICO';el('telegramPreparo').textContent='Aguardando resposta da ESP.';return}
   const passo=c.passo||2,normal=c.novidade_avaliada&&!c.novo;
   const nomes=['Detectar mudança ou estado inicial','Verificar dados para envio','Confirmar a mudança','Preservar aviso na fila','Enviar e confirmar entrega'];
@@ -1304,11 +1311,13 @@ function mostrarCondicoesTelegram(s){
   el('telegramResultado').style.color=normal?'#5be6b0':passo>=3?'#ffd68b':'#ffadb1';
   el('telegramPreparo').textContent=c.preparo+(passo===3&&c.minimo_ms?' · faltam '+faltam+' s':'');
   el('telegramAcao').textContent=c.acao;
+  const progresso=c.minimo_ms?Math.min(Math.floor(c.decorrido_ms/1000),Math.ceil(c.minimo_ms/1000))+' de '+Math.ceil(c.minimo_ms/1000)+' s':'';
+  el('telegramConfirmacao').textContent=(passo===3?'Confirmação: '+(progresso||c.preparo)+'. ':'')+'Reinícios da confirmação: '+(c.reinicios||0)+'. Último motivo: '+(c.ultimo_reinicio||'nenhum')+'.';
   for(let i=1;i<=5;i++){
     let marca='—',detalhe='Não avaliado';
     if(i===1){if(c.novidade_avaliada){marca=normal?'○':'✓';detalhe=normal?'Sem novidade; funcionamento normal':'Mudança ainda não aceita na fila'}}
     else if(!normal&&i<passo){marca='✓';detalhe='Concluído'}
-    if(i===passo&&!normal){marca=passo===2?'✕':'◷';detalhe=i===5?'Acompanhe a entrega abaixo':c.preparo}
+    if(i===passo&&!normal){marca=passo===2?'✕':'◷';detalhe=i===5?'Acompanhe a entrega abaixo':c.preparo+(i===3&&progresso?' · '+progresso+' · faltam '+faltam+' s':'')}
     const li=document.createElement('li');li.style.padding='9px 0';
     li.textContent=marca+' '+i+'. '+nomes[i-1]+' — '+detalhe;
     li.style.color=marca==='✓'?'#5be6b0':marca==='✕'?'#ffadb1':marca==='◷'?'#ffd68b':'#adc1d7';corpo.appendChild(li);
@@ -1324,6 +1333,11 @@ function mostrarCondicoesTelegram(s){
     transporte+=' Avisos pendentes: '+s.telegram_fila+'.';
   }
   el('telegramTransporte').textContent='Entrega dos avisos aceitos: '+transporte;
+  if(s.telegram_fila>0){
+    el('telegramResultado').textContent=s.telegram==='enviando'?'ENVIANDO AO TELEGRAM':'AVISO NA FILA · aguardando envio';
+    el('telegramPreparo').textContent=transporte;
+    el('telegramAcao').textContent='O aviso aceito está preservado. As etapas acima descrevem a próxima mudança; não cancelam este envio.';
+  }
   const hora=u=>u?new Date(u*1000).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}):'sem horário';
   el('telegramUltimo').textContent=s.telegram_ultimo_resultado===1?'Último aviso: ENVIADO E CONFIRMADO. Evento: '+hora(s.telegram_ultimo_evento_utc)+'.':
     s.telegram_ultimo_resultado===2?'Último aviso: ENTREGA NÃO CONFIRMADA. Confira o grupo antes de enviar manualmente.':'Último aviso: nenhuma entrega confirmada nesta sessão.';
@@ -1355,12 +1369,8 @@ function semComunicacao(mensagem){
   manualPermitido=false;el('telegramEnviar').disabled=true;
   el('telegramManualMotivo').textContent='Aguardando comunicacao com a ESP.';
   el('wifiRssi').textContent='RSSI ESP ↔ roteador: — dBm';
-  el('telegramCondicoes').replaceChildren();
-  el('telegramPreparo').textContent='Sem diagnóstico recente. Aguardando comunicação com a ESP32.';
-  el('telegramResultado').textContent='SEM COMUNICAÇÃO COM A ESP';
-  el('telegramAcao').textContent='Confira a conexão com a ESP; o resultado do envio é desconhecido.';
-  el('telegramTransporte').textContent='Sem atualização do transporte.';
-  el('telegramUltimo').textContent='Aguardando consulta atualizada.';
+  el('telegramConexao').textContent='✕ Navegador ↔ ESP: sem atualização · '+mensagem+' Os dados abaixo são da última resposta; não confirmam a situação atual. O envio pode continuar na ESP.';
+  el('telegramConexao').style.color='#ffd68b';
   // Uma falha do status da camera nao invalida a rota independente do sensor.
   el('connection').textContent=mensagem;
   for(const k of ['vagaEstado','telegramEstado'])el(k).textContent='Sem atualização';
@@ -2040,7 +2050,10 @@ void iniciarTelegramCNN() {
     tgPronto=true;tgEtapa="aguardando_estado";
 }
 void atualizarTelegramCNN(uint32_t agora) {
+    const auto anterior=tgDiagnostico;
     tgDiagnostico=DiagnosticoTelegram{};
+    tgDiagnostico.reinicios=anterior.reinicios;tgDiagnostico.reinicio=anterior.reinicio;
+    auto reiniciarDiagnostico=[&](const char *motivo){++tgDiagnostico.reinicios;tgDiagnostico.reinicio=motivo;};
     if(!tgPronto){tgDiagnostico.preparo="Servico Telegram indisponivel";tgDiagnostico.acao="Confira bot/grupo e o diagnostico de inicializacao.";return;}
     if(!modeloOK || !LIBERAR_CLASSIFICACAO){tgDiagnostico.preparo="Classificacao CNN desabilitada";tgDiagnostico.acao="Carregue e habilite o modelo treinado.";return;}
     static bool temCandidato=false;static Estado candidato=Estado::Inconclusiva;
@@ -2050,7 +2063,7 @@ void atualizarTelegramCNN(uint32_t agora) {
     static uint32_t ultimoContexto=0;
     static uint32_t duracaoOcupacaoVista=0,duracaoConsumoVista=0;
     Situacao s;
-    if(xSemaphoreTake(mutexDados,0)!=pdTRUE)return;
+    if(xSemaphoreTake(mutexDados,0)!=pdTRUE){tgDiagnostico=anterior;return;}
     s=situacao;xSemaphoreGive(mutexDados);
     uint32_t contexto=contextoTelegram(s.roi);
     bool visual=s.amostraValida && s.quadro && agora-s.recebidoEm<=OBSOLETO_MS &&
@@ -2070,18 +2083,19 @@ void atualizarTelegramCNN(uint32_t agora) {
             tgDiagnostico.passo=3;tgDiagnostico.preparo="Confirmando imagens da vaga";
             tgDiagnostico.acao="Aguarde as tres imagens de confirmacao.";
         }
-        if(temCandidato)++tgRevisao;
+        if(temCandidato){++tgRevisao;reiniciarDiagnostico(!visual?"Imagem ausente/antiga ou Wi-Fi da ESP desconectado":"Classificacao inconclusiva ou novas imagens em confirmacao");}
         temCandidato=false;return;
     }
     // A confirmacao interna de 3 quadros nao e, por si, um alerta.
     if(visual && !strcmp(s.motivo,"confirmando_quadros")){
         tgDiagnostico.passo=3;tgDiagnostico.preparo="Confirmando imagens da vaga";
         tgDiagnostico.acao="Aguarde as tres imagens de confirmacao.";
-        if(temCandidato)++tgRevisao;
+        if(temCandidato){++tgRevisao;reiniciarDiagnostico("Novas imagens em confirmacao");}
         temCandidato=false;return;
     }
     int consumo=atividadeCorrente;
     if(!temCandidato || estado!=candidato || geracao!=s.geracao){
+        if(temCandidato)reiniciarDiagnostico(geracao!=s.geracao?"Regiao/configuracao alterada":"Estado da vaga mudou");
         candidato=estado;geracao=s.geracao;inicio=agora;temCandidato=true;
         inicioUTC=visual?s.instante:time(nullptr);
         ++tgRevisao;

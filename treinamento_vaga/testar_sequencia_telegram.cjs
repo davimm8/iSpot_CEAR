@@ -26,3 +26,20 @@ s.telegram_ultimo_resultado=1;s.telegram_ultimo_evento_utc=1800000000;ctx.mostra
 assert.match(el('telegramUltimo').textContent,/ENVIADO E CONFIRMADO/);
 ctx.mostrarCondicoesTelegram({});assert.equal(el('telegramCondicoes').children.length,0);
 console.log('OK: cinco etapas, nao avaliado, contagem, ausencia de novidade, fila independente e entrega incerta.');
+
+// Falha de consulta preserva as cinco etapas e a ultima entrega; retorno atualiza.
+vm.runInContext(src.split('function semComunicacao(mensagem){')[1].split('async function status(){')[0].replace(/^/, 'function semComunicacao(mensagem){'),ctx);
+Object.assign(s.telegram_condicoes,{passo:3,novo:true,novidade_avaliada:true,minimo_ms:10000,decorrido_ms:3000,reinicios:2,ultimo_reinicio:'Estado da vaga mudou'});
+ctx.mostrarCondicoesTelegram(s);
+const linhas=el('telegramCondicoes').children.map(n=>n.textContent);
+const entrega=el('telegramUltimo').textContent;
+assert.match(el('telegramConfirmacao').textContent,/3 de 10 s/);
+assert.match(el('telegramConfirmacao').textContent,/Estado da vaga mudou/);
+ctx.semComunicacao('Tempo excedido');
+assert.deepEqual(el('telegramCondicoes').children.map(n=>n.textContent),linhas);
+assert.equal(el('telegramUltimo').textContent,entrega);
+assert.match(el('telegramConexao').textContent,/resposta; n/);
+ctx.mostrarCondicoesTelegram(s);assert.match(el('telegramConexao').textContent,/conectado/);
+s.telegram_fila=1;s.telegram='enviando';ctx.mostrarCondicoesTelegram(s);
+assert.equal(el('telegramResultado').textContent,'ENVIANDO AO TELEGRAM');
+console.log('OK: interrupcao preserva diagnostico, retorno atualiza, reinicio explicado e envio em andamento prioritario.');

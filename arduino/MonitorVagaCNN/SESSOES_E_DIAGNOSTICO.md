@@ -52,3 +52,13 @@ N16R8; não houve gravação na placa nem teste físico nesta alteração.
 Na placa, conferir histórico pronto/exportação, interrupção apenas da comunicação
 da câmera sem reinício da duração, encerramentos independentes, recuperação após
 reboot e NTP, confirmação/cancelamento manual e diagnóstico dos bloqueios.
+
+## Continuidade do painel
+
+A conexão navegador–ESP aparece separadamente. Falha de consulta preserva etapas
+ e resultado anterior, identificados como desatualizados; não comprova falha do
+Wi-Fi da ESP nem do Telegram. O botão manual fica bloqueado até nova resposta.
+A confirmação mostra segundos cumpridos/exigidos e contador com último motivo
+ de reinício: imagem inválida, confirmação de quadros, mudança da vaga ou região.
+Um aviso já na fila tem prioridade no resumo sobre a avaliação da próxima mudança.
+Os tempos e critérios para aceitar avisos permanecem iguais.
