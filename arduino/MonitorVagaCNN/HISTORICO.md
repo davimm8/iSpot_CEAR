@@ -30,22 +30,20 @@ Se só a vaga estiver conclusiva, sua ocupação pode ser registrada com o consu
 vazio; o inverso também é permitido. O nome consumo é intencional: não afirma
 que a bateria está recebendo energia ou que concluiu a carga.
 
-Quando uma medição deixa de ser válida, grava-se **um fim de observação** para
-encerrar seu intervalo. Não há registro repetido enquanto ela permanece sem
-classificação válida. Essa marca não atribui um estado ao período sem observação.
+Perda de sinal não encerra uma sessão. Preserva-se o último estado confirmado até uma mudança conclusiva. Continuidade registra esse estado preservado, não prova uma nova observação. Campo vazio significa que ainda não houve estado confirmado.
 
 Eventos:
 
 | Evento | Significado |
 |---|---|
-| reinicio | Início de um boot; não significa continuidade do estado anterior |
+| reinicio | Início de um boot; sessões são recuperadas da NVS quando disponíveis |
 | estado | Primeira medição conclusiva ou mudança confirmada dos campos |
-| continuidade | Confirmação dos campos conclusivos, a cada cinco minutos sem outro registro de estado |
+| continuidade | Últimos estados confirmados, a cada cinco minutos sem outro registro de estado |
 | relogio | Primeiro horário disponível ou ajuste superior a cinco segundos |
 | configuracao | Mudança da região, identidade do modelo/câmera, modo ou limiar do sensor |
 | perda_registros | Quantidade de eventos perdidos e ainda não registrada, quando volta a ser possível gravar |
-| fim_observacao | Um ou ambos os campos deixaram de ser observáveis, ou sua configuração mudou |
-| continuidade_dia | Confirmação no primeiro ciclo do novo dia, se há algum campo conclusivo |
+| fim_observacao | Evento legado; não é mais gerado por perda de sinal |
+| continuidade_dia | Últimos estados confirmados no primeiro ciclo do novo dia |
 
 A coleta dos estados ocorre aproximadamente uma vez por segundo no loop.
 Usa os resultados já confirmados pela câmera e pelo sensor, independentemente
@@ -142,22 +140,18 @@ intervalo encerrado, com início, fim e duração. O formato binário anterior �
 preservado, e os arquivos antigos continuam legíveis; não há cálculo retroativo
 automático para eventos gravados por versões anteriores.
 
-A duração usa a diferença de tempo monotônico no mesmo boot. Os horários UTC
-servem para apresentação; ajustes do relógio não aumentam a duração. O consumo
-é o detectado pelo sensor, não uma confirmação do estado da bateria.
+Dentro do mesmo boot, a duração usa tempo monotônico. Entre boots, usa UTC
+persistido e aguarda sincronização. Perda de sinal e configuração não encerram
+sessões: ocupação termina ao confirmar livre; consumo, ao confirmar abaixo do
+limiar. São intervalos independentes. Início e estado são persistidos em NVS
+nas transições e na obtenção da âncora UTC, com checksum e repetição de falhas.
+Não há escrita por segundo. Após reboot, a recuperação assume continuidade
+até mudança confirmada; mudanças físicas durante a interrupção são desconhecidas.
 
-Um intervalo completo exige observar o estado inativo antes de sua entrada e
-observar sua saída. Se o sistema começa com atividade em andamento, perde a
-imagem/leitura ou muda a configuração, o trecho é marcado como parcial. Em perda
-de observação, termina no último instante válido, sem contar o tempo desconhecido.
-A espera interna pelos três quadros de confirmação apenas aguarda a transição;
-as durações usam os instantes das decisões confirmadas, não o instante físico
-exato da passagem do veículo. Ambiguidade real ou imagem antiga encerra o trecho.
-
-Após reiniciar, começa uma nova observação parcial se houver atividade. Não se
-une automaticamente um intervalo anterior à falta de energia. O trecho que estava
-aberto quando houve desligamento não ganha um resumo artificial: seus registros
-de estado/continuidade permanecem disponíveis para análise posterior.
+Se a primeira observação já for ativa, o início real é desconhecido e a duração
+é parcial desde essa observação. As durações correspondem às decisões do sistema,
+não ao instante físico exato da passagem. Registros antigos não são reconstruídos.
+Veja [regras e ensaios](SESSOES_E_DIAGNOSTICO.md).
 
 As colunas adicionais são `duracao_segundos`, `inicio_utc` e `parcial` (0/1).
 O fim está em `utc` / `horario_utc_menos_3`. Essas três colunas ficam vazias em
@@ -166,7 +160,7 @@ antes do período selecionado pode aparecer inteiro no dia do encerramento;
 não é um total recortado ao período exportado. Não some resumos e eventos de
 estado como se fossem intervalos diferentes.
 
-Para analisar registros antigos ou intervalos sem resumo:
+Somente para interpretar registros das versões antigas (que encerravam por perda de sinal):
 
 1. Ordene por boot e segundos_desde_boot; use sequência para desempatar.
    Arquivos de recuperação podem fazer o CSV vir fora da ordem dos eventos.
@@ -205,7 +199,7 @@ Campos do CSV:
 Testes em computador exercitam o código real de calendário, CRC, arquivos e
 seleção de eventos com flash/hardware simulados. Incluem dia 91, ano bissexto,
 meia-noite UTC−3, cauda parcial, capacidade, não gravar estados inconclusivos,
-fechar observação e continuidade somente de campos válidos.
+preservar sessões em falhas de leitura, encerramento independente, recuperação NVS e reinício.
 
 O JavaScript real da exportação é testado com HTTP simulado: paginação, repetição
 sem duplicar linhas, cancelamento, falha e intervalo inválido.

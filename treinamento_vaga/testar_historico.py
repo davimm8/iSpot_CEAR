@@ -11,6 +11,7 @@ core=src.split("// HIST_CORE_BEGIN:",1)[1].split("\n",1)[1].split("// HIST_CORE_
 names=src[src.index("bool nomeArquivoHistorico(const char *nome,int32_t &dia,bool &semData) {"):src.index("bool montarHistorico() {")]
 disk=src[src.index("void atualizarEspacoHistorico(){"):src.index("void tarefaHistorico(void *) {")]
 producer=src[src.index("void atualizarHistorico() {"):src.index("void statusHistorico(cJSON *j){")]
+nvs=src.split('// SESSOES_NVS_BEGIN:',1)[1].split('\n',1)[1].split('// SESSOES_NVS_END',1)[0]
 intervals=src.split('// DURACOES_BEGIN:',1)[1].split('\n',1)[1].split('// DURACOES_END',1)[0]
 stub=r'''
 #include <algorithm>
@@ -83,14 +84,21 @@ std::atomic<uint32_t> histBytes=0,histRegistros=0,histCorrompidos=0,histFalhas=0
 std::atomic<const char*> histEtapa="teste";
 uint32_t histBoot=10,histSequencia=0,histUltimaSeqAnterior=0;
 String histArquivoAtual;
-bool histPronto=true;
+bool histPronto=true,nvsOK=true;
+struct Prefs {
+ std::vector<uint8_t> bytes; bool falhar=false;
+ size_t getBytesLength(const char*){return bytes.size();}
+ size_t getBytes(const char*,void*p,size_t n){if(n!=bytes.size())return 0;memcpy(p,bytes.data(),n);return n;}
+ size_t putBytes(const char*,const void*p,size_t n){if(falhar)return 0;bytes.assign((const uint8_t*)p,(const uint8_t*)p+n);return n;}
+} preferencias;
 struct {void* arquivos=nullptr;uint32_t ativoEm=0;} histExport;
 using ExportacaoHistorico=decltype(histExport);
 int mutexDados=0;constexpr int pdTRUE=1,WL_CONNECTED=3;
 constexpr uint32_t OBSOLETO_MS=30000,HIST_DUMMY=0;
 enum class Estado {Inconclusiva,Livre,Ocupada};
 struct Roi {float x=0,y=0,w=1,h=1;};
-struct Situacao {bool amostraValida=true;uint32_t quadro=1,recebidoEm=1000,diferenteEm=1000;Estado estado=Estado::Inconclusiva;Roi roi;const char *motivo="CNN";} situacao;
+struct Situacao {bool amostraValida=true;time_t instante=0;uint32_t quadro=1,recebidoEm=1000,diferenteEm=1000;Estado estado=Estado::Inconclusiva;Roi roi;const char *motivo="CNN";} situacao;
+time_t atividadeCorrenteUTC=0;
 struct Leitura {bool valida=false;} leitura;
 Leitura copiarCorrente(){return leitura;}
 bool correnteValida(Leitura l,uint32_t){return l.valida;}
@@ -144,52 +152,52 @@ int main(){
  examinarHistorico();limparHistorico(hoje);
  assert(!LittleFS.exists(velho)&&LittleFS.exists(limite));
  assert(LittleFS.exists("/historico_v1/2026-11-03-u000000ff.bin"));
- // Ambos inconclusivos: nenhum registro de estado ou continuidade.
+ // Inconclusivo nao vira mudanca; mesmas sessoes atravessam falhas.
  step(1);step(2);step(400);
  for(auto &e:events)assert(e.tipo!=HIST_ESTADO&&e.tipo!=HIST_CONTINUIDADE);
- events.clear();situacao.estado=Estado::Ocupada;step(401);
- assert(events.size()==1&&events[0].tipo==HIST_ESTADO&&events[0].ocupacao==2&&events[0].consumo==0);
- events.clear();step(402);assert(events.empty());
- situacao.estado=Estado::Inconclusiva;step(403);
- assert(events.size()==2&&events[0].tipo==HIST_DURACAO_OCUPACAO&&events[0].detalhe==1&&(events[0].flags&16));
- assert(events[1].tipo==HIST_FIM&&events[1].detalhe==1&&events[1].ocupacao==0);
- events.clear();step(404);step(800);assert(events.empty());
- leitura.valida=true;atividadeCorrente=1;step(801);
- assert(events.size()==1&&events[0].ocupacao==0&&events[0].consumo==2);
- events.clear();step(1101);assert(events.size()==1&&events[0].tipo==HIST_CONTINUIDADE);
- // Transicao confirmada aguarda os quadros sem fragmentar a duracao.
- situacao.estado=Estado::Livre;step(1200);
- situacao.estado=Estado::Ocupada;step(1210);
- situacao.estado=Estado::Inconclusiva;situacao.motivo="confirmando_quadros";step(1250);
- situacao.estado=Estado::Livre;situacao.motivo="CNN";step(1260);
- assert(duracaoOcupacao.segundos==50&&!duracaoOcupacao.parcial);
- atividadeCorrente=0;step(1270);
- assert(duracaoConsumo.segundos==469&&duracaoConsumo.parcial);
- // Intervalos completos, lacunas, inicio desconhecido e salto de relogio.
+ events.clear();situacao.estado=Estado::Livre;leitura.valida=true;atividadeCorrente=0;step(401);
+ situacao.estado=Estado::Ocupada;step(410);atividadeCorrente=1;step(420);
+ auto inicioSessao=intervaloOcupacao.inicioUTC;events.clear();
+ situacao.estado=Estado::Inconclusiva;leitura.valida=false;step(430);step(450);
+ assert(intervaloOcupacao.anterior==2&&intervaloConsumo.anterior==2&&events.empty());
+ situacao.estado=Estado::Ocupada;leitura.valida=true;step(470);
+ assert(intervaloOcupacao.inicioUTC==inicioSessao&&events.empty());
+ atividadeCorrente=0;step(500);assert(duracaoConsumo.segundos==80);
+ assert(intervaloOcupacao.anterior==2);situacao.estado=Estado::Livre;step(600);
+ assert(duracaoOcupacao.segundos==190&&!duracaoOcupacao.parcial);
+ // Timestamps monotonicos durante um boot resistem a ajuste do relogio.
  IntervaloObservado i;DuracaoEncerrada d;RegistroHistorico b;b.boot=1;b.utc=1800000000;b.segundos=10;
  atualizarIntervalo(i,d,1,b,HIST_DURACAO_OCUPACAO,false);
  b.segundos=20;b.utc+=10;atualizarIntervalo(i,d,2,b,HIST_DURACAO_OCUPACAO,false);
  b.segundos=80;b.utc+=3600;atualizarIntervalo(i,d,1,b,HIST_DURACAO_OCUPACAO,false);
- assert(d.segundos==60&&!d.parcial&&d.id==1); // Relogio civil nao altera duracao.
- assert(events.back().tipo==HIST_DURACAO_OCUPACAO&&events.back().detalhe==60);
+ assert(d.segundos==60&&!d.parcial&&d.id==1);
  b.segundos=100;atualizarIntervalo(i,d,2,b,HIST_DURACAO_OCUPACAO,false);
- b.segundos=120;atualizarIntervalo(i,d,2,b,HIST_DURACAO_OCUPACAO,false);
- b.segundos=200;atualizarIntervalo(i,d,0,b,HIST_DURACAO_OCUPACAO,false);
- assert(d.segundos==20&&d.parcial&&events.back().segundos==120);
- b.segundos=300;atualizarIntervalo(i,d,2,b,HIST_DURACAO_CONSUMO,false);
- b.segundos=340;atualizarIntervalo(i,d,1,b,HIST_DURACAO_CONSUMO,false);
- assert(d.segundos==40&&d.parcial); // Nao junta atraves da lacuna.
- auto id=d.id;atualizarIntervalo(i,d,1,b,HIST_DURACAO_CONSUMO,false);assert(d.id==id);
- IntervaloObservado boot;DuracaoEncerrada fim;
- atualizarIntervalo(boot,fim,2,b,HIST_DURACAO_CONSUMO,false);
- b.segundos+=20;atualizarIntervalo(boot,fim,1,b,HIST_DURACAO_CONSUMO,false);assert(fim.parcial);
- puts("OK: historico, retencao, duracoes completas/parciais, lacunas e correcao do relogio.");
+ b.segundos=200;atualizarIntervalo(i,d,0,b,HIST_DURACAO_OCUPACAO,true);
+ assert(i.anterior==2&&d.id==1);
+ b.segundos=340;atualizarIntervalo(i,d,1,b,HIST_DURACAO_OCUPACAO,false);
+ assert(d.segundos==240&&!d.parcial);
+ // Recupera sessoes, aguarda NTP e contabiliza o tempo entre boots.
+ situacao.estado=Estado::Ocupada;atividadeCorrente=1;step(700);
+ auto inicioO=intervaloOcupacao.inicioUTC;
+ salvarSessoes();assert(!sessoesPendentes&&!preferencias.bytes.empty());
+ intervaloOcupacao={};intervaloConsumo={};carregarSessoes();
+ assert(sessoesRecuperadas&&intervaloOcupacao.inicioUTC==inicioO&&intervaloOcupacao.bootInicio==0);
+ b.boot=11;b.segundos=5;b.utc=0;
+ atualizarIntervalo(intervaloOcupacao,duracaoOcupacao,1,b,HIST_DURACAO_OCUPACAO,false);
+ assert(intervaloOcupacao.anterior==2);
+ b.utc=inicioO+3600;atualizarIntervalo(intervaloOcupacao,duracaoOcupacao,1,b,HIST_DURACAO_OCUPACAO,false);
+ assert(duracaoOcupacao.segundos==3600&&intervaloOcupacao.anterior==1);
+ // CRC rejeita snapshot corrompido; falha de escrita permanece pendente.
+ preferencias.bytes.back()^=1;sessoesRecuperadas=false;carregarSessoes();assert(!sessoesRecuperadas&&sessoesFalha);
+ secondsNow+=10;preferencias.falhar=true;sessoesPendentes=true;salvarSessoes();assert(sessoesPendentes&&sessoesFalha);
+ secondsNow+=10;preferencias.falhar=false;salvarSessoes();assert(!sessoesPendentes&&!sessoesFalha);
+ puts("OK: retencao, CRC, sessoes independentes, falhas sem transicao, NVS, reboot e duracoes.");
 }
 '''
 # Clock control only in firmware snippets; libc calendar routines stay real.
 pieces=(defs+core+names+disk+producer).replace("time(nullptr)","mockTime(nullptr)")
 # Functions need globals declared after record type but before implementation.
-body=stub+defs+globals_+(core+names+disk+intervals+producer).replace("time(nullptr)","mockTime(nullptr)")+tests
+body=stub+defs+globals_+(core+names+disk+nvs+intervals+producer).replace("time(nullptr)","mockTime(nullptr)")+tests
 if os.name=="nt":
     body=body.replace('setenv("TZ","UTC0",1);tzset();','_putenv_s("TZ","UTC0");_tzset();')
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:

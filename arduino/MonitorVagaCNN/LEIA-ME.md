@@ -1,4 +1,4 @@
-# MonitorVagaCNN — ESP32-S3 N8R2 / Arduino IDE
+# MonitorVagaCNN — ESP32-S3 N8R2 / N16R8 / Arduino IDE
 
 **Firmware de coleta e inferência CNN. O arquivo de pesos entregue inicialmente é
 um marcador sem treinamento: a resposta permanece `inconclusiva`.** Não há um
@@ -64,7 +64,7 @@ de treinamento e teste do [guia completo](../../treinamento_vaga/GUIA.md).
 2. Biblioteca **JPEGDEC, Larry Bank**. Não precisa instalar TensorFlow no Arduino,
    EloquentTinyML, Expat ou UniversalTelegramBot para este sketch.
 3. Placa `ESP32S3 Dev Module`; flash **8 MB**; partição `8M with spiffs`;
-   **QSPI PSRAM / Enabled** (não OPI); CPU 240 MHz. Console **USB-UART**.
+   **QSPI PSRAM / Enabled** para N8R2; na **N16R8**, selecione **Flash 16MB e OPI PSRAM**, mantendo a partição `8M with spiffs`. CPU 240 MHz. Console **USB-UART**.
    O código usa `Serial0`, portanto CDC habilitado não muda a saída para USB nativo.
 4. Copie `secrets.example.h` como `secrets.h` e configure Wi-Fi, câmera e painel.
    Nesta máquina, a configuração existente foi copiada sem exibir as credenciais.
@@ -135,3 +135,7 @@ resolução para o autoteste; revise-a antes de publicar o modelo.
 
 Consulte `treinamento_vaga/VALIDACAO.md` para os testes executados e pendências.
 Firmware anterior, referências e credenciais originais não foram sobrescritos.
+
+## Correção de sessões e diagnóstico — 26/11/2026
+
+Veja [regras, recuperação e validação](SESSOES_E_DIAGNOSTICO.md).

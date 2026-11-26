@@ -7,6 +7,8 @@ const ctx={document:{getElementById:id=>els[id]},confirm:()=>confirma,token:'tes
  fetch:async(url,opt)=>{pedidos++;assert.equal(url,'/api/telegram/enviar');assert.equal(opt.body.get('confirmacao'),'ENVIAR');return new Promise(r=>resolver=()=>r({text:async()=> 'Aceito'}))}};
 vm.createContext(ctx);vm.runInContext(js,ctx);
 (async()=>{
+ confirma=true;await els.telegramEnviar.onclick();assert.equal(pedidos,0);
+ vm.runInContext("manualPermitido=true",ctx);confirma=false;
  await els.telegramEnviar.onclick();assert.equal(pedidos,0);
  confirma=true;const envio=els.telegramEnviar.onclick();assert.equal(pedidos,1);assert(els.telegramEnviar.disabled);
  await els.telegramEnviar.onclick();assert.equal(pedidos,1);

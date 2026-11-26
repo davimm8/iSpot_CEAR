@@ -265,6 +265,8 @@ std::atomic<unsigned> tgPendentes{0},tgRecusas{0},tgIncertos{0};
 std::atomic<size_t> tgFotosBytes{0};
 std::atomic<uint32_t> tgRevisao{0},tgConcluido{0},tgOk{0},tgErros{0};
 std::atomic<int> tgEstadoEntregue{-1},tgConsumoEntregue{-2};
+std::atomic<int> tgUltimoResultado{0}; // 0=nenhum, 1=confirmado, 2=incerto.
+std::atomic<uint32_t> tgUltimoEvento{0},tgUltimoResultadoUTC{0},tgAguardarAte{0};
 std::atomic<uint32_t> tgContextoEntregue{0};
 bool telegramFormatoTeste=false; // Preferencia persistente; deduplicacao somente em RAM.
 std::atomic<uint32_t> tgGeracaoEntregue{0};
@@ -273,8 +275,11 @@ bool tgPronto=false;
 // Diagnostico preenchido pela propria decisao de envio, no loop.
 struct DiagnosticoTelegram {
     bool avaliado=false,permitido=false,confirmado=false,novo=false,estavel=false,liberado=false;
+    bool novidadeAvaliada=false;
+    uint8_t passo=2;
     uint32_t decorrido=0,minimo=0;
     const char *preparo="Aguardando avaliação";
+    const char *acao="Aguarde uma leitura do sistema.";
 } tgDiagnostico;
 struct RespostaTelegram { char dados[4096]={};size_t usados=0;bool overflow=false;uint32_t inicio=0; };
 
@@ -298,14 +303,23 @@ struct IntervaloObservado {
     uint8_t anterior=0;
     uint32_t inicio=0,inicioUTC=0,ultimo=0,ultimoUTC=0;
     bool parcial=true;
+    uint32_t bootInicio=0;
 };
 struct DuracaoEncerrada {
     uint32_t id=0,inicioUTC=0,fimUTC=0,segundos=0;
     bool parcial=false;
+    bool valida=true;
 };
 IntervaloObservado intervaloOcupacao,intervaloConsumo;
 DuracaoEncerrada duracaoOcupacao,duracaoConsumo;
 std::atomic<uint32_t> duracaoOcupacaoEnviada{0},duracaoConsumoEnviada{0};
+struct SessoesSalvas {
+    uint32_t versao=1;
+    IntervaloObservado ocupacao,consumo;
+    DuracaoEncerrada fimOcupacao,fimConsumo;
+    uint32_t crc=0;
+};
+bool sessoesPendentes=false,sessoesRecuperadas=false,sessoesFalha=false;
 struct ArquivoHistorico { char nome[56]={};uint32_t bytes=0; };
 struct ExportacaoHistorico {
     ArquivoHistorico *arquivos=nullptr;
@@ -344,6 +358,9 @@ void tarefaHistorico(void *);
 void iniciarHistorico();
 bool enfileirarHistorico(RegistroHistorico r);
 void atualizarHistorico();
+void carregarSessoes();
+void salvarSessoes();
+uint32_t segundosIntervalo(const IntervaloObservado &i,uint32_t seg,uint32_t utc,uint32_t boot);
 void atualizarIntervalo(IntervaloObservado &i,DuracaoEncerrada &d,uint8_t estado,
     const RegistroHistorico &base,uint8_t tipo,bool interromper);
 void anexarDuracoesTelegram(AvisoTelegram &a);
@@ -754,6 +771,17 @@ void servirStatus() {
     cJSON_AddNumberToObject(j,"telegram_fila_max",TG_FILA_MAX);
     cJSON_AddNumberToObject(j,"telegram_recusas",tgRecusas.load());
     cJSON_AddNumberToObject(j,"telegram_incertos",tgIncertos.load());
+    bool fotoManual=s.amostraValida && s.quadro && millis()-s.recebidoEm<=OBSOLETO_MS &&
+        millis()-s.diferenteEm<=OBSOLETO_MS && WiFi.status()==WL_CONNECTED;
+    const char *impedimentoManual=!tgPronto?"Servico Telegram indisponivel":tgBloqueado?"Telegram bloqueado por erro permanente":
+        !fotoManual?"Falta uma foto valida e recente":!telegramFormatoTeste && s.estado==Estado::Inconclusiva?
+        "Modo Padrao nao envia vaga inconclusiva":tgPendentes>=TG_FILA_MAX?"Fila de avisos cheia":"";
+    cJSON_AddStringToObject(j,"telegram_manual_impedimento",impedimentoManual);
+    cJSON_AddNumberToObject(j,"telegram_ultimo_resultado",tgUltimoResultado.load());
+    cJSON_AddNumberToObject(j,"telegram_ultimo_evento_utc",tgUltimoEvento.load());
+    cJSON_AddNumberToObject(j,"telegram_ultima_resposta_utc",tgUltimoResultadoUTC.load());
+    int32_t esperaTelegram=int32_t(tgAguardarAte.load()-millis());
+    cJSON_AddNumberToObject(j,"telegram_espera_ms",tgPendentes && esperaTelegram>0?esperaTelegram:0);
     cJSON *tg=cJSON_AddObjectToObject(j,"telegram_condicoes");
     if(tg){
         cJSON_AddBoolToObject(tg,"configurado",telegramConfigurado());
@@ -770,6 +798,9 @@ void servirStatus() {
         cJSON_AddNumberToObject(tg,"decorrido_ms",tgDiagnostico.decorrido);
         cJSON_AddNumberToObject(tg,"minimo_ms",tgDiagnostico.minimo);
         cJSON_AddStringToObject(tg,"preparo",tgDiagnostico.preparo);
+        cJSON_AddNumberToObject(tg,"passo",tgDiagnostico.passo);
+        cJSON_AddBoolToObject(tg,"novidade_avaliada",tgDiagnostico.novidadeAvaliada);
+        cJSON_AddStringToObject(tg,"acao",tgDiagnostico.acao);
     }
     cJSON_AddNumberToObject(j,"age_ms",millis()-s.recebidoEm);
     cJSON_AddNumberToObject(j,"download_ms",s.downloadMs);cJSON_AddNumberToObject(j,"decode_ms",s.decodeMs);
@@ -1080,12 +1111,14 @@ summary{cursor:pointer;font-weight:600}.statusline{overflow-wrap:anywhere}
 <p class="helper">Padrão não envia vagas inconclusivas. Teste inclui motivo, quadro, pontuação, modelo e região. A escolha fica salva após reiniciar.</p>
 <button id="telegramAplicar">Salvar formato</button><p id="telegramMensagem" role="status"></p>
 <button id="telegramEnviar">Enviar agora</button><p id="telegramEnvioManual" role="status"></p>
+<p id="telegramManualMotivo"></p>
 <small>Usa a última foto válida, sem solicitar uma nova captura. Requer confirmação. Não aguarda o temporizador de envio automático.</small>
-<h3>Condições para enviar</h3>
-<p>✓ satisfeita · ✕ pendente. Durante um envio ou após uma entrega, é normal não haver um novo aviso liberado.</p>
-<table style="width:100%;text-align:left;border-collapse:collapse"><thead><tr><th>Condição</th><th>Status</th><th>Detalhe</th></tr></thead><tbody id="telegramCondicoes"></tbody></table>
-<p id="telegramPreparo" role="status">Aguardando diagnóstico.</p>
-<small>Corrente inconclusiva não impede, por si só, o envio da ocupação. Conexão Wi-Fi não garante acesso ao Telegram; a entrega depende da resposta do serviço.</small></section>
+<h3 id="telegramResultado">Aguardando diagnóstico</h3>
+<p id="telegramPreparo" role="status"></p>
+<ol id="telegramCondicoes" style="list-style:none;padding:0"></ol>
+<p><strong>O que fazer:</strong> <span id="telegramAcao">Aguarde dados da ESP.</span></p>
+<hr><p id="telegramTransporte"></p><p id="telegramUltimo"></p>
+<small>Preparação e entrega são independentes. Avisos aceitos na fila não são cancelados por mudanças posteriores.</small></section>
 <section class="card section" id="historicoSection"><h2>Histórico · últimos 90 dias</h2>
 <p class="muted">Mudanças conclusivas de ocupação e consumo, continuidade e interrupções. Sem fotografias. Datas no fuso UTC−3.</p>
 <p id="historicoInfo" role="status">Aguardando armazenamento.</p>
@@ -1167,14 +1200,16 @@ document.getElementById('telegramAplicar').onclick=async()=>{
  }catch(e){document.getElementById('telegramMensagem').textContent=e.message}
 };
 // TELEGRAM_MANUAL_BEGIN
+let manualEmAndamento=false,manualPermitido=false;
 document.getElementById('telegramEnviar').onclick=async()=>{
+  if(manualEmAndamento||!manualPermitido)return;
   if(!confirm('Enviar agora ao grupo do Telegram a última foto válida e os dados mais recentes disponíveis?'))return;
   const botao=document.getElementById('telegramEnviar'),msg=document.getElementById('telegramEnvioManual');
   if(botao.disabled)return;
-  botao.disabled=true;msg.textContent='Solicitando envio...';
+  manualEmAndamento=true;botao.disabled=true;msg.textContent='Solicitando envio...';
   try{const r=await fetch('/api/telegram/enviar',{method:'POST',headers:{'X-Vaga-Token':token},body:new URLSearchParams({confirmacao:'ENVIAR'})});msg.textContent=await r.text()}
   catch(e){msg.textContent='Não foi possível confirmar a aceitação. Confira a fila/Telegram antes de repetir: '+e.message}
-  finally{botao.disabled=false}
+  finally{manualEmAndamento=false;botao.disabled=!manualPermitido}
 };
 // TELEGRAM_MANUAL_END
 bloquearRoi();
@@ -1260,30 +1295,45 @@ function mostrarCorrente(l){
 // TELEGRAM_TABELA_BEGIN
 function mostrarCondicoesTelegram(s){
   const c=s.telegram_condicoes,corpo=el('telegramCondicoes');corpo.replaceChildren();
-  if(!c){el('telegramPreparo').textContent='Diagnóstico indisponível.';return}
-  const aval=c.avaliado,tempo=c.minimo_ms?Math.min(c.decorrido_ms,c.minimo_ms)/1000:0;
-  const linhas=[
-    ['Bot e grupo configurados',c.configurado,'Verifica preenchimento; credenciais são validadas no envio.'],
-    ['Serviço de envio disponível',c.servico,'Tarefa iniciada e sem bloqueio por erro permanente.'],
-    ['Modelo CNN habilitado',c.modelo,'Modelo carregado e classificação liberada.'],
-    ['Wi-Fi conectado',c.wifi,'Necessário para transmitir.'],
-    ['Relógio sincronizado',c.horario,'Necessário para o transporte HTTPS.'],
-    ['Estado permitido pelo formato',aval&&c.permitido,s.telegram_formato==='teste'?'Teste aceita inconclusiva.':'Padrão exige vaga livre ou ocupada com imagem válida e recente.'],
-    ['Confirmação visual concluída',aval&&c.confirmado,'Não pode estar na etapa confirmando_quadros; no teste, ausência de imagem pode gerar aviso inconclusivo.'],
-    ['Existe novidade para comunicar',aval&&c.novo,'Mudança ainda não aceita na fila automática. Envios manuais não alteram esse controle.'],
-    ['Tempo de estabilidade cumprido',aval&&c.estavel,c.minimo_ms?tempo.toFixed(1)+' / '+(c.minimo_ms/1000)+' s; reinicia ao mudar vaga ou região, nunca pela corrente.':'Aguardando candidato permitido.'],
-    ['Espaço para novo aviso',aval&&c.liberado,'Fila com espaço e intervalo mínimo de 2 s entre preparações. Avisos aceitos não são cancelados por mudanças.']
-  ];
-  for(const [nome,ok,detalhe] of linhas){
-    const tr=document.createElement('tr');
-    for(const texto of [nome,ok?'✓':'✕',detalhe]){const td=document.createElement('td');td.textContent=texto;td.style.padding='8px 4px';tr.appendChild(td)}
-    tr.children[1].style.color=ok?'#5be6b0':'#ffd68b';
-    tr.children[1].setAttribute('aria-label',ok?'Satisfeita':'Pendente');corpo.appendChild(tr);
+  if(!c){el('telegramResultado').textContent='SEM DIAGNÓSTICO';el('telegramPreparo').textContent='Aguardando resposta da ESP.';return}
+  const passo=c.passo||2,normal=c.novidade_avaliada&&!c.novo;
+  const nomes=['Detectar mudança ou estado inicial','Verificar dados para envio','Confirmar a mudança','Preservar aviso na fila','Enviar e confirmar entrega'];
+  const faltam=Math.max(0,Math.ceil((c.minimo_ms-c.decorrido_ms)/1000));
+  let titulo=normal?'NÃO ENVIA · nenhuma mudança':passo===3?'AGUARDANDO CONFIRMAÇÃO':passo===4?'AGUARDANDO PREPARAÇÃO':passo===5?'AVISO ACEITO NA FILA':'NÃO ENVIA · verifique o motivo';
+  el('telegramResultado').textContent=titulo;
+  el('telegramResultado').style.color=normal?'#5be6b0':passo>=3?'#ffd68b':'#ffadb1';
+  el('telegramPreparo').textContent=c.preparo+(passo===3&&c.minimo_ms?' · faltam '+faltam+' s':'');
+  el('telegramAcao').textContent=c.acao;
+  for(let i=1;i<=5;i++){
+    let marca='—',detalhe='Não avaliado';
+    if(i===1){if(c.novidade_avaliada){marca=normal?'○':'✓';detalhe=normal?'Sem novidade; funcionamento normal':'Mudança ainda não aceita na fila'}}
+    else if(!normal&&i<passo){marca='✓';detalhe='Concluído'}
+    if(i===passo&&!normal){marca=passo===2?'✕':'◷';detalhe=i===5?'Acompanhe a entrega abaixo':c.preparo}
+    const li=document.createElement('li');li.style.padding='9px 0';
+    li.textContent=marca+' '+i+'. '+nomes[i-1]+' — '+detalhe;
+    li.style.color=marca==='✓'?'#5be6b0':marca==='✕'?'#ffadb1':marca==='◷'?'#ffd68b':'#adc1d7';corpo.appendChild(li);
   }
-  el('telegramPreparo').textContent=c.preparo+'. Transporte: '+s.telegram+' · fila: '+s.telegram_fila+'/'+s.telegram_fila_max+' · entregas: '+s.telegram_ok+' · incertas: '+s.telegram_incertos+' · recusas de preparação: '+s.telegram_recusas;
+  let transporte='Nenhum aviso aguardando envio.';
+  if(s.telegram_fila>0){
+    if(!c.wifi)transporte='NÃO ENVIOU AINDA: sem Wi-Fi. Restabeleça a conexão; aviso preservado.';
+    else if(!c.horario)transporte='NÃO ENVIOU AINDA: relógio sem sincronização. Confira acesso à internet/NTP.';
+    else if(!c.servico)transporte='ENVIO BLOQUEADO: confira credenciais e permissão do bot. O firmware exige reinício após corrigir; a fila em RAM não sobrevive ao reset.';
+    else if(s.telegram==='enviando')transporte='ENVIANDO: aguardando resposta do Telegram.';
+    else if(s.telegram==='aguardando_nova_tentativa')transporte='NÃO ENVIOU AINDA: nova tentativa em '+Math.ceil((s.telegram_espera_ms||0)/1000)+' s.';
+    else transporte='Aviso aceito; aguardando transporte.';
+    transporte+=' Avisos pendentes: '+s.telegram_fila+'.';
+  }
+  el('telegramTransporte').textContent='Entrega dos avisos aceitos: '+transporte;
+  const hora=u=>u?new Date(u*1000).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}):'sem horário';
+  el('telegramUltimo').textContent=s.telegram_ultimo_resultado===1?'Último aviso: ENVIADO E CONFIRMADO. Evento: '+hora(s.telegram_ultimo_evento_utc)+'.':
+    s.telegram_ultimo_resultado===2?'Último aviso: ENTREGA NÃO CONFIRMADA. Confira o grupo antes de enviar manualmente.':'Último aviso: nenhuma entrega confirmada nesta sessão.';
 }
 // TELEGRAM_TABELA_END
 function mostrarResumo(s){
+  manualPermitido=s.telegram_manual_impedimento==='';
+  el('telegramEnviar').disabled=manualEmAndamento||!manualPermitido;
+  el('telegramManualMotivo').textContent=manualPermitido?'Disponivel; exige confirmacao. Pode repetir o estado atual.':
+    'Indisponivel: '+(s.telegram_manual_impedimento||'aguardando diagnostico');
   mostrarRegioes(s.regioes);
   const rssi=s.diagnostico?.rssi_dbm;
   el('wifiRssi').textContent='RSSI ESP ↔ roteador: '+(Number.isFinite(rssi)&&rssi<0?rssi:'—')+' dBm';
@@ -1302,9 +1352,15 @@ function mostrarResumo(s){
   el('telegramDetalhe').textContent=s.telegram_ok+' entregas · '+s.telegram_erros+' erros · '+s.telegram;
 }
 function semComunicacao(mensagem){
+  manualPermitido=false;el('telegramEnviar').disabled=true;
+  el('telegramManualMotivo').textContent='Aguardando comunicacao com a ESP.';
   el('wifiRssi').textContent='RSSI ESP ↔ roteador: — dBm';
   el('telegramCondicoes').replaceChildren();
   el('telegramPreparo').textContent='Sem diagnóstico recente. Aguardando comunicação com a ESP32.';
+  el('telegramResultado').textContent='SEM COMUNICAÇÃO COM A ESP';
+  el('telegramAcao').textContent='Confira a conexão com a ESP; o resultado do envio é desconhecido.';
+  el('telegramTransporte').textContent='Sem atualização do transporte.';
+  el('telegramUltimo').textContent='Aguardando consulta atualizada.';
   // Uma falha do status da camera nao invalida a rota independente do sensor.
   el('connection').textContent=mensagem;
   for(const k of ['vagaEstado','telegramEstado'])el(k).textContent='Sem atualização';
@@ -1367,7 +1423,8 @@ let historicoConfigurado=false,historicoExportando=false,historicoCancelar=false
 function mostrarHistorico(h){
   if(!h)return;
   const info=el('historicoInfo');
-  info.textContent=h.etapa+' · '+h.registros+' registros · '+(h.bytes/1024).toFixed(0)+' / '+(h.limite_bytes/1024).toFixed(0)+' KiB · perdas neste boot: '+h.perdidos_boot+' · registros corrompidos: '+h.corrompidos;
+  const erroParticao=h.etapa==='particao_ausente'?'Histórico indisponível: selecione 8M with spiffs na Arduino IDE e regrave. ':h.etapa==='particao_existente_nao_montada'?'Partição contém dados incompatíveis; não foi apagada. Exporte os dados antes de qualquer formatação. ':'';
+  info.textContent=erroParticao+h.etapa+' · '+h.registros+' registros · '+(h.bytes/1024).toFixed(0)+' / '+(h.limite_bytes/1024).toFixed(0)+' KiB · perdas neste boot: '+h.perdidos_boot+' · registros corrompidos: '+h.corrompidos;
   info.style.color=(h.perdidos_boot||h.corrompidos||h.falhas_boot||h.etapa.includes('cheio'))?'#ffd68b':'';
   if(h.inicio&&h.fim){
     for(const id of ['historicoInicio','historicoFim']){el(id).min=h.inicio;el(id).max=h.fim}
@@ -1984,7 +2041,8 @@ void iniciarTelegramCNN() {
 }
 void atualizarTelegramCNN(uint32_t agora) {
     tgDiagnostico=DiagnosticoTelegram{};
-    if(!tgPronto || !modeloOK || !LIBERAR_CLASSIFICACAO)return;
+    if(!tgPronto){tgDiagnostico.preparo="Servico Telegram indisponivel";tgDiagnostico.acao="Confira bot/grupo e o diagnostico de inicializacao.";return;}
+    if(!modeloOK || !LIBERAR_CLASSIFICACAO){tgDiagnostico.preparo="Classificacao CNN desabilitada";tgDiagnostico.acao="Carregue e habilite o modelo treinado.";return;}
     static bool temCandidato=false;static Estado candidato=Estado::Inconclusiva;
     static uint32_t inicio=0,geracao=0,tentativa=0;
     static int ultimoEstado=-1,ultimoConsumo=-2;
@@ -2004,11 +2062,21 @@ void atualizarTelegramCNN(uint32_t agora) {
     tgDiagnostico.confirmado=!(visual && !strcmp(s.motivo,"confirmando_quadros"));
     tgDiagnostico.preparo="Aguardando condições abaixo";
     if(!telegramFormatoTeste && estado==Estado::Inconclusiva){
+        tgDiagnostico.preparo=!visual?"Sem imagem recente da camera":
+            !strcmp(s.motivo,"selecione_ROI")?"Regiao da vaga nao definida":"Vaga inconclusiva no modo Padrao";
+        tgDiagnostico.acao=!visual?"Confira camera e rede; aguarde uma captura valida.":
+            !strcmp(s.motivo,"selecione_ROI")?"Restaure a regiao do treinamento.":"Confira imagem e regiao; aguarde uma classificacao conclusiva.";
+        if(visual&&!strcmp(s.motivo,"confirmando_quadros")){
+            tgDiagnostico.passo=3;tgDiagnostico.preparo="Confirmando imagens da vaga";
+            tgDiagnostico.acao="Aguarde as tres imagens de confirmacao.";
+        }
         if(temCandidato)++tgRevisao;
         temCandidato=false;return;
     }
     // A confirmacao interna de 3 quadros nao e, por si, um alerta.
     if(visual && !strcmp(s.motivo,"confirmando_quadros")){
+        tgDiagnostico.passo=3;tgDiagnostico.preparo="Confirmando imagens da vaga";
+        tgDiagnostico.acao="Aguarde as tres imagens de confirmacao.";
         if(temCandidato)++tgRevisao;
         temCandidato=false;return;
     }
@@ -2024,13 +2092,16 @@ void atualizarTelegramCNN(uint32_t agora) {
         (!duracaoConsumo.parcial && duracaoConsumo.id!=duracaoConsumoVista);
     tgDiagnostico.novo=intervaloEncerrado || ultimoEstado!=(int)estado || ultimoContexto!=contexto ||
         (consumo>=0 && ultimoConsumo!=consumo);
+    tgDiagnostico.novidadeAvaliada=true;
     uint32_t minimo=estado==Estado::Inconclusiva?TG_INCONCLUSIVO_MS:
         estado==Estado::Livre?TG_LIVRE_MS:TG_ESTAVEL_MS;
     tgDiagnostico.minimo=minimo;tgDiagnostico.decorrido=agora-inicio;
     tgDiagnostico.estavel=agora-inicio>=minimo;
     tgDiagnostico.liberado=tgPendentes<TG_FILA_MAX && agora-tentativa>=2000;
-    if(!tgDiagnostico.novo){tgDiagnostico.preparo="Estado já comunicado; aguardando mudança ou duração encerrada";return;}
-    if(agora-inicio<minimo || agora-tentativa<2000)return;
+    if(!tgDiagnostico.novo){tgDiagnostico.passo=1;tgDiagnostico.preparo="Nenhuma nova mudanca para comunicar";tgDiagnostico.acao="Nenhuma acao necessaria; monitoramento continua.";return;}
+    if(agora-inicio<minimo){tgDiagnostico.passo=3;tgDiagnostico.preparo="Aguardando estabilidade da vaga";tgDiagnostico.acao="Aguarde a contagem; uma mudanca da vaga reinicia a confirmacao.";return;}
+    tgDiagnostico.passo=4;
+    if(agora-tentativa<2000){tgDiagnostico.preparo="Aguardando intervalo entre preparacoes";tgDiagnostico.acao="Aguarde; intervalo minimo de 2 segundos.";return;}
     tentativa=agora;
     Situacao evento=s;
     // Horario da deteccao que originou o aviso, nao da foto mais recente apos
@@ -2041,11 +2112,12 @@ void atualizarTelegramCNN(uint32_t agora) {
         !duracaoOcupacao.parcial&&duracaoOcupacao.id!=duracaoOcupacaoVista?duracaoOcupacao.fimUTC:0u,
         !duracaoConsumo.parcial&&duracaoConsumo.id!=duracaoConsumoVista?duracaoConsumo.fimUTC:0u);
     const char *erro=enfileirarTelegram(evento,visual,estado,consumo,agora);
-    if(erro){tgDiagnostico.preparo=erro;return;}
+    if(erro){tgDiagnostico.preparo=erro;tgDiagnostico.acao="A ESP tentara preparar novamente se a mudanca continuar pendente.";return;}
     ultimoEstado=(int)estado;ultimoContexto=contexto;
     if(consumo>=0)ultimoConsumo=consumo;
     duracaoOcupacaoVista=duracaoOcupacao.id;duracaoConsumoVista=duracaoConsumo.id;
     tgDiagnostico.preparo="Evento preservado na fila";
+    tgDiagnostico.passo=5;tgDiagnostico.acao="Aguarde a confirmacao do Telegram; este aviso nao sera cancelado por mudancas.";
 }
 const char *enfileirarTelegram(const Situacao &s,bool visual,Estado estado,int consumo,uint32_t agora){
     auto recusar=[](const char *motivo){++tgRecusas;return motivo;};
@@ -2177,15 +2249,17 @@ void tarefaTelegramCNN(void *) {
             tgEtapa="enviando";bool permanente=false,incerto=false;uint32_t espera=5000;
             bool ok=enviarTelegramCNN(a,permanente,espera,incerto);++tentativas;
             inicioEspera=millis();duracaoEspera=ok?4000:espera;
-            if(ok){++tgOk;registrarAvisoTelegram(a);tgEtapa="entrega_confirmada";break;}
+            tgAguardarAte=inicioEspera+duracaoEspera;
+            if(ok){++tgOk;registrarAvisoTelegram(a);tgUltimoResultado=1;tgUltimoEvento=a.eventoUTC;tgUltimoResultadoUTC=time(nullptr);tgEtapa="entrega_confirmada";break;}
             ++tgErros;
             if(incerto){
-                ++tgIncertos;registrarAvisoTelegram(a);tgEtapa="entrega_incerta_sem_reenvio";
+                ++tgIncertos;registrarAvisoTelegram(a);tgUltimoResultado=2;tgUltimoEvento=a.eventoUTC;tgUltimoResultadoUTC=time(nullptr);tgEtapa="entrega_incerta_sem_reenvio";
                 CONSOLE.println("[TELEGRAM CNN] Corpo enviado sem confirmacao valida; nao reenviando para evitar duplicata.");
                 break;
             }
             if(permanente){tgBloqueado=true;tgEtapa="bloqueado_evento_preservado";continue;}
             if(tentativas>=3){duracaoEspera=std::max(duracaoEspera,uint32_t(60000));tentativas=0;}
+            tgAguardarAte=inicioEspera+duracaoEspera;
             tgEtapa="aguardando_nova_tentativa";
         }
         free(a.foto);tgFotosBytes.fetch_sub(a.tamanho);tgConcluido=a.revisao;
@@ -2659,6 +2733,7 @@ void tarefaHistorico(void *) {
     }
 }
 void iniciarHistorico(){
+    carregarSessoes();
     mutexHistorico=xSemaphoreCreateMutex();filaHistorico=xQueueCreate(64,sizeof(RegistroHistorico));
     if(!mutexHistorico||!filaHistorico){histEtapa="sem_memoria";return;}
     histBoot=esp_random();if(!histBoot)histBoot=1;
@@ -2680,49 +2755,103 @@ bool enfileirarHistorico(RegistroHistorico r){
     if(!filaHistorico||xQueueSend(filaHistorico,&r,0)!=pdTRUE){++histPerdas;return false;}
     return true;
 }
-// DURACOES_BEGIN: calcula uma vez ao encerrar; nao soma contadores no loop.
+// SESSOES_NVS_BEGIN: uma gravacao por transicao/ancoragem UTC, nunca por segundo.
+uint32_t crcSessoes(const SessoesSalvas &s){
+    uint32_t c=2166136261u;const auto *p=(const uint8_t*)&s;
+    for(size_t n=0;n<offsetof(SessoesSalvas,crc);++n){c^=p[n];c*=16777619u;}return c;
+}
+void carregarSessoes(){
+    if(!nvsOK||preferencias.getBytesLength("sessoes_v1")!=sizeof(SessoesSalvas))return;
+    SessoesSalvas s{};
+    if(preferencias.getBytes("sessoes_v1",&s,sizeof(s))!=sizeof(s)||s.versao!=1||
+       s.crc!=crcSessoes(s)||s.ocupacao.anterior>2||s.consumo.anterior>2){sessoesFalha=true;return;}
+    intervaloOcupacao=s.ocupacao;intervaloConsumo=s.consumo;
+    duracaoOcupacao=s.fimOcupacao;duracaoConsumo=s.fimConsumo;
+    // Uptime nao atravessa reinicios. A recuperacao usa os horarios UTC salvos.
+    intervaloOcupacao.bootInicio=intervaloConsumo.bootInicio=0;
+    sessoesRecuperadas=true;
+}
+void salvarSessoes(){
+    if(!sessoesPendentes)return;
+    static uint32_t tentativa=0;
+    if(sessoesFalha && millis()-tentativa<5000)return;
+    tentativa=millis();SessoesSalvas s{};
+    s.ocupacao=intervaloOcupacao;s.consumo=intervaloConsumo;
+    s.fimOcupacao=duracaoOcupacao;s.fimConsumo=duracaoConsumo;s.crc=crcSessoes(s);
+    bool ok=nvsOK&&preferencias.putBytes("sessoes_v1",&s,sizeof(s))==sizeof(s);
+    sessoesFalha=!ok;if(ok)sessoesPendentes=false;
+}
+// SESSOES_NVS_END
+// DURACOES_BEGIN: estado desconhecido nao encerra nem reinicia uma sessao.
+uint32_t segundosIntervalo(const IntervaloObservado &i,uint32_t seg,uint32_t utc,uint32_t boot){
+    if(i.bootInicio && i.bootInicio==boot)return seg>=i.inicio?seg-i.inicio:0;
+    return i.inicioUTC && utc>=i.inicioUTC?utc-i.inicioUTC:0;
+}
 void atualizarIntervalo(IntervaloObservado &i,DuracaoEncerrada &d,uint8_t estado,
     const RegistroHistorico &base,uint8_t tipo,bool interromper) {
-    if(i.anterior==2 && (estado!=2 || interromper)){
-        const bool perdeu=estado==0 || interromper;
+    (void)interromper; // Configuracao/perda de sinal nao e mudanca fisica de estado.
+    if(!estado)return;
+    if(i.anterior==2 && !i.inicioUTC && base.utc && i.bootInicio==base.boot){
+        uint32_t decorrido=base.segundos-i.inicio;
+        if(base.utc>=decorrido){i.inicioUTC=base.utc-decorrido;sessoesPendentes=true;}
+    }
+    // Depois de reboot, nao inventar fim/duracao antes de sincronizar o relogio.
+    if(i.anterior==2 && i.bootInicio!=base.boot && !base.utc)return;
+    if(i.anterior==2 && estado==1){
         RegistroHistorico r=base;r.tipo=tipo;r.ocupacao=r.consumo=0;r.flags&=~3;
-        // Uma lacuna termina no ultimo instante valido, nunca no fim da lacuna.
-        if(perdeu){r.segundos=i.ultimo;r.utc=i.ultimoUTC;}
         r.flags&=~4;if(r.utc)r.flags|=4;
-        const bool parcial=i.parcial||perdeu;
+        const bool parcial=i.parcial || !i.inicioUTC || (base.utc && base.utc<i.inicioUTC);
         if(parcial)r.flags|=16;
-        r.detalhe=r.segundos-i.inicio;r.contexto=i.inicioUTC;
+        r.detalhe=segundosIntervalo(i,base.segundos,base.utc,base.boot);r.contexto=i.inicioUTC;
         d.id++;if(!d.id)d.id=1;
         d.inicioUTC=i.inicioUTC;d.fimUTC=r.utc;d.segundos=r.detalhe;d.parcial=parcial;
+        d.valida=(i.bootInicio && i.bootInicio==base.boot) || (i.inicioUTC && base.utc>=i.inicioUTC);
         enfileirarHistorico(r);
     }
-    if(estado==2 && (i.anterior!=2 || interromper)){
+    if(estado==2 && i.anterior!=2){
         i.inicio=base.segundos;i.inicioUTC=base.utc;
-        i.parcial=i.anterior!=1 || interromper;
+        i.bootInicio=base.boot;i.parcial=i.anterior!=1;
     }
+    if(estado!=i.anterior)sessoesPendentes=true;
     if(estado==2){i.ultimo=base.segundos;i.ultimoUTC=base.utc;}
     i.anterior=estado;
 }
 // DURACOES_END
 void formatarTelegramPadrao(AvisoTelegram &a,const char *data) {
-    auto duracao=[](bool ativo,const IntervaloObservado &i,const DuracaoEncerrada &d,uint32_t enviada,
+    auto duracao=[&a](bool ativo,const IntervaloObservado &i,const DuracaoEncerrada &d,uint32_t enviada,
                    char *texto,size_t tamanho,uint32_t &id){
         uint32_t segundos=0;bool parcial=false;const char *tipo="";
-        if(d.id && d.id!=enviada){segundos=d.segundos;parcial=d.parcial;tipo=" - encerrada";id=d.id;}
-        else if(ativo && i.anterior==2){segundos=i.ultimo-i.inicio;parcial=i.parcial;}
-        else if(!ativo && d.id){segundos=d.segundos;parcial=d.parcial;tipo=" - encerrada";id=d.id;}
+        if(ativo && i.anterior==2){
+            uint32_t agoraUTC=utcHistorico();
+            if(!i.bootInicio && (!i.inicioUTC || !agoraUTC)){
+                snprintf(texto,tamanho,"indisponivel; aguardando horario de inicio");return;
+            }
+            uint32_t seg=esp_timer_get_time()/1000000,refUTC=agoraUTC;
+            // A duracao corresponde ao horario do evento, nao ao atraso da fila.
+            if(a.eventoUTC>=1700000000 && agoraUTC>=a.eventoUTC){
+                uint32_t atraso=agoraUTC-uint32_t(a.eventoUTC);
+                seg=atraso<=seg?seg-atraso:0;refUTC=uint32_t(a.eventoUTC);
+            }
+            if(i.inicioUTC && refUTC && refUTC<i.inicioUTC){snprintf(texto,tamanho,"indisponivel neste horario");return;}
+            segundos=segundosIntervalo(i,seg,refUTC,histBoot);parcial=i.parcial;
+        }
+        else if(!ativo && d.id){
+            if(!d.valida){snprintf(texto,tamanho,"indisponivel; inicio sem horario salvo");return;}
+            segundos=d.segundos;parcial=d.parcial;tipo="";id=d.id;
+        }
         else{snprintf(texto,tamanho,"indisponivel");return;}
         snprintf(texto,tamanho,"%lu h %02lu min %02lu s%s%s",
             (unsigned long)(segundos/3600),(unsigned long)(segundos/60%60),
-            (unsigned long)(segundos%60),tipo,parcial?" - parcial":"");
+            (unsigned long)(segundos%60),tipo,parcial?" - inicio nao observado":"");
     };
     char ocupacao[100],consumo[100];
     duracao(a.estado==Estado::Ocupada,intervaloOcupacao,duracaoOcupacao,duracaoOcupacaoEnviada,ocupacao,sizeof(ocupacao),a.duracaoOcupacaoId);
-    if(a.consumo<0 && (!duracaoConsumo.id || duracaoConsumo.id==duracaoConsumoEnviada))snprintf(consumo,sizeof(consumo),"indisponivel");
+    if(a.consumo<0)snprintf(consumo,sizeof(consumo),"indisponivel; sessao preservada");
     else duracao(a.consumo==1,intervaloConsumo,duracaoConsumo,duracaoConsumoEnviada,consumo,sizeof(consumo),a.duracaoConsumoId);
     const char *circuito=a.consumo==1?"Carregando":a.consumo==0?"Abaixo do limiar":"Indisponivel";
-    snprintf(a.texto,sizeof(a.texto),"%s\nVaga: %s\nDuracao da ocupacao: %s\nConsumo: %s\nDuracao do consumo: %s",
-        data,nomeEstado(a.estado),ocupacao,circuito,consumo);
+    snprintf(a.texto,sizeof(a.texto),"%s\nVaga: %s\n%s: %s\nConsumo: %s\n%s: %s",
+        data,nomeEstado(a.estado),a.estado==Estado::Livre?"Ultima ocupacao":"Duracao da ocupacao",ocupacao,
+        circuito,a.consumo==0?"Ultimo carregamento":"Duracao do carregamento",consumo);
 }
 void anexarDuracoesTelegram(AvisoTelegram &a) {
     auto anexar=[&](const DuracaoEncerrada &d,uint32_t enviada,const char *nome,uint32_t &id){
@@ -2776,18 +2905,28 @@ void atualizarHistorico() {
         a.detalhe=uint32_t(correnteLimiar*1000);enfileirarHistorico(a);
     }
     bool config=contextoAnterior!=hash;contextoAnterior=hash;
-    // A espera pelos tres quadros faz parte da confirmacao da transicao.
-    // Falha/ambiguidade real encerra o trecho; confirmacao interna apenas aguarda.
-    if(config || !visual || strcmp(s.motivo,"confirmando_quadros"))
-        atualizarIntervalo(intervaloOcupacao,duracaoOcupacao,r.ocupacao,r,HIST_DURACAO_OCUPACAO,config);
-    atualizarIntervalo(intervaloConsumo,duracaoConsumo,r.consumo,r,HIST_DURACAO_CONSUMO,config);
-    uint8_t encerrados=mascaraAnterior&~mascara;
-    if(config)encerrados=mascaraAnterior;
-    if(encerrados){
-        RegistroHistorico a=r;a.tipo=HIST_FIM;a.ocupacao=a.consumo=0;a.flags&=~3;
-        a.detalhe=encerrados;enfileirarHistorico(a);
+    const uint8_t antesOcupacao=intervaloOcupacao.anterior,antesConsumo=intervaloConsumo.anterior;
+    // So estados conclusivos atualizam sessoes; falhas preservam inicio e estado.
+    auto deteccao=[&](time_t instante){
+        RegistroHistorico b=r;
+        if(instante>=1700000000 && r.utc>=instante){
+            uint32_t atraso=r.utc-uint32_t(instante);
+            if(atraso<=r.segundos){b.utc=uint32_t(instante);b.segundos-=atraso;}
+        }
+        return b;
+    };
+    if(visual && strcmp(s.motivo,"confirmando_quadros")){
+        RegistroHistorico b=r.ocupacao && r.ocupacao!=antesOcupacao?deteccao(s.instante):r;
+        atualizarIntervalo(intervaloOcupacao,duracaoOcupacao,r.ocupacao,b,HIST_DURACAO_OCUPACAO,config);
     }
-    bool mudou=config||mascara!=mascaraAnterior||r.ocupacao!=ocupacaoAnterior||r.consumo!=consumoAnterior;
+    RegistroHistorico b=r.consumo && r.consumo!=antesConsumo?deteccao(atividadeCorrenteUTC):r;
+    atualizarIntervalo(intervaloConsumo,duracaoConsumo,r.consumo,b,HIST_DURACAO_CONSUMO,config);
+    salvarSessoes();
+    bool mudou=antesOcupacao!=intervaloOcupacao.anterior || antesConsumo!=intervaloConsumo.anterior;
+    // Registro de estado guarda o ultimo estado confirmado; desconhecido nao vira transicao.
+    r.ocupacao=intervaloOcupacao.anterior;r.consumo=intervaloConsumo.anterior;
+    r.flags&=~3;if(r.ocupacao)r.flags|=1;if(r.consumo)r.flags|=2;
+    mascara=r.flags&3;
     int32_t dia=r.utc?diaHistorico(r.utc):0;
     if(mascara && (mudou || seg-ultimaContinuidade>=HIST_CONTINUIDADE_S || dia!=ultimoDia)){
         r.tipo=mudou?HIST_ESTADO:dia!=ultimoDia?HIST_DIA:HIST_CONTINUIDADE;
@@ -2798,6 +2937,11 @@ void atualizarHistorico() {
 void statusHistorico(cJSON *j){
     cJSON *h=cJSON_AddObjectToObject(j,"historico");if(!h)return;
     cJSON_AddStringToObject(h,"etapa",histEtapa.load());cJSON_AddBoolToObject(h,"pronto",histPronto);
+    cJSON_AddBoolToObject(h,"sessoes_recuperadas",sessoesRecuperadas);
+    cJSON_AddBoolToObject(h,"sessoes_pendentes",sessoesPendentes);
+    cJSON_AddBoolToObject(h,"falha_salvar_sessoes",sessoesFalha);
+    cJSON_AddNumberToObject(h,"ocupacao_inicio_utc",intervaloOcupacao.inicioUTC);
+    cJSON_AddNumberToObject(h,"consumo_inicio_utc",intervaloConsumo.inicioUTC);
     cJSON_AddNumberToObject(h,"dias",HIST_DIAS);cJSON_AddNumberToObject(h,"registros",histRegistros);
     cJSON_AddNumberToObject(h,"bytes",histBytes);cJSON_AddNumberToObject(h,"limite_bytes",histLimite);
     cJSON_AddNumberToObject(h,"capacidade_bruta",histLimite/32);

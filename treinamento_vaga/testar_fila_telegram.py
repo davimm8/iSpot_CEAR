@@ -10,6 +10,7 @@ defs+=trecho('struct IntervaloObservado {','IntervaloObservado intervaloOcupacao
 pub=trecho('void atualizarTelegramCNN(uint32_t agora) {','esp_err_t respostaTelegramCNN(')
 worker=trecho('void tarefaTelegramCNN(void *) {','// SENSOR_AGENDAMENTO_BEGIN')
 ack=trecho('void registrarAvisoTelegram(const AvisoTelegram &a) {','bool telegramConfigurado()')
+duration=trecho('uint32_t segundosIntervalo(const IntervaloObservado &i,uint32_t seg,uint32_t utc,uint32_t boot){','void atualizarIntervalo(IntervaloObservado &i,DuracaoEncerrada &d,uint8_t estado,\n    const RegistroHistorico &base,uint8_t tipo,bool interromper) {')
 fmt=trecho('void formatarTelegramPadrao(AvisoTelegram &a,const char *data) {','void atualizarHistorico() {')
 stub=r'''
 #include <atomic>
@@ -31,6 +32,9 @@ struct Situacao{Roi roi;bool amostraValida=true;uint32_t quadro=1,geracao=1,rece
 '''
 globals=r'''
 std::atomic<bool> tgBloqueado{false};
+std::atomic<int> tgUltimoResultado{0};
+std::atomic<uint32_t> tgUltimoEvento{0},tgUltimoResultadoUTC{0},tgAguardarAte{0};
+uint32_t histBoot=1;
 std::atomic<unsigned> tgPendentes{0},tgRecusas{0},tgIncertos{0};
 std::atomic<size_t> tgFotosBytes{0};
 std::atomic<uint32_t> tgRevisao{0},tgConcluido{0},tgOk{0},tgErros{0},tgContextoEntregue{0},tgGeracaoEntregue{0};
@@ -60,6 +64,8 @@ int xQueueSend(int,const AvisoTelegram *a,int){if(filaFalha)return 0;fila.push_b
 int xQueueReceive(int,AvisoTelegram *a,int){if(fila.empty())throw std::runtime_error("fim");*a=fila.front();fila.pop_front();return pdTRUE;}
 unsigned pdMS_TO_TICKS(unsigned t){return t;}
 uint32_t millis(){return tick;}
+int64_t esp_timer_get_time(){return int64_t(tick)*1000;}
+uint32_t utcHistorico(){return 1800000000+tick/1000;}
 void vTaskDelay(unsigned t){tick+=t;if(tgBloqueado)throw std::runtime_error("bloqueado");}
 uint32_t contextoTelegram(const Roi&){return 123;}
 const char *nomeEstado(Estado e){return e==Estado::Livre?"livre":e==Estado::Ocupada?"ocupada":"inconclusiva";}
@@ -119,11 +125,13 @@ int main(){
  assert(!enfileirarTelegram(situacao,true,Estado::Livre,0,tick));incerta=true;
  auto ok=tgOk.load();drenar();assert(tgIncertos==1&&tgOk==ok&&tgPendentes==0);incerta=false;
  // Formato padrao exato, duracoes em seus lugares.
- AvisoTelegram a;a.estado=Estado::Ocupada;a.consumo=1;
+ AvisoTelegram a;a.estado=Estado::Ocupada;a.consumo=1;tick=3661000;
  intervaloOcupacao.anterior=2;intervaloOcupacao.inicio=0;intervaloOcupacao.ultimo=3661;intervaloOcupacao.parcial=false;
- intervaloConsumo.anterior=2;intervaloConsumo.inicio=0;intervaloConsumo.ultimo=60;intervaloConsumo.parcial=false;
+ intervaloConsumo.anterior=2;intervaloConsumo.inicio=3601;intervaloConsumo.ultimo=60;intervaloConsumo.parcial=false;
+ intervaloOcupacao.bootInicio=intervaloConsumo.bootInicio=1;
+ duracaoOcupacao.id=9;duracaoOcupacao.segundos=12; // Trecho antigo nao substitui sessao ativa.
  formatarTelegramPadrao(a,"11/11/2026 10:00:00 UTC-3");
- assert(!strcmp(a.texto,"11/11/2026 10:00:00 UTC-3\nVaga: ocupada\nDuracao da ocupacao: 1 h 01 min 01 s\nConsumo: Carregando\nDuracao do consumo: 0 h 01 min 00 s"));
+ assert(!strcmp(a.texto,"11/11/2026 10:00:00 UTC-3\nVaga: ocupada\nDuracao da ocupacao: 1 h 01 min 01 s\nConsumo: Carregando\nDuracao do carregamento: 0 h 01 min 00 s"));
  // Erro permanente preserva evento em voo; nao drena o seguinte.
  assert(!enfileirarTelegram(situacao,true,Estado::Livre,0,tick));
  assert(!enfileirarTelegram(situacao,true,Estado::Ocupada,1,tick));erroPermanente=true;
@@ -133,6 +141,6 @@ int main(){
 '''
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     cpp=Path(d)/'fila.cpp';exe=Path(d)/'fila.exe'
-    cpp.write_text(stub+defs+globals+ack+fmt+pub+worker+tests,encoding='utf-8')
+    cpp.write_text(stub+defs+globals+ack+duration+fmt+pub+worker+tests,encoding='utf-8')
     subprocess.run([os.environ.get('CXX','g++'),'-std=c++17',str(cpp),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

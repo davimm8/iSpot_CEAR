@@ -1,7 +1,8 @@
 // Exercita o JavaScript real da exportacao, com respostas HTTP simuladas.
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const source=fs.readFileSync(require('path').join(__dirname,'../arduino/MonitorVagaCNN/MonitorVagaCNN.ino'),'utf8');
-const start=source.indexOf('let historicoConfigurado='),end=source.indexOf('status();foto();</script>',start);
+const start=source.indexOf('let historicoConfigurado='),end=source.indexOf('status();consultarCorrente();foto();</script>',start);
+assert(start>=0&&end>start,'Delimitadores do JavaScript de exportacao');
 const nodes=new Map();
 function el(id){if(!nodes.has(id))nodes.set(id,{value:'',min:'',max:'',disabled:false,textContent:'',style:{}});return nodes.get(id)}
 let chamadas=[],downloads=[],blobAtual,modo='ok',falhou=false;
