@@ -62,3 +62,28 @@ A confirmação mostra segundos cumpridos/exigidos e contador com último motivo
  de reinício: imagem inválida, confirmação de quadros, mudança da vaga ou região.
 Um aviso já na fila tem prioridade no resumo sobre a avaliação da próxima mudança.
 Os tempos e critérios para aceitar avisos permanecem iguais.
+
+## Diagnostico de rede e transferencias — 26/11/2026
+
+O painel e /api/status (telegram_rede) mostram tentativa, fase HTTPS, duracao
+ da tentativa, bytes do corpo transmitidos/total e ultima falha: fase, HTTP,
+ codigo ESP-IDF e errno. Conexao agrupa DNS/TCP/TLS: nao identifica sozinho
+ qual deles falhou. HTTP zero significa ausencia de codigo HTTP registrado,
+ nao uma resposta HTTP 0. Erros anteriores permanecem visiveis em novas tentativas;
+ o resultado da entrega e apresentado separadamente. Nao sao expostos token,
+ senha, URL privada ou corpo da mensagem. O prazo de 20 s e verificado entre
+ operacoes; uma chamada bloqueante pode excede-lo ate retornar ao firmware.
+
+O diagnostico inclui painel_rota_lenta (rota do maior atendimento) e
+ painel_transferencias_interrompidas. JPEG, PGM e pares de coleta usam envio
+ nao bloqueante do corpo com prazo total de 5 s. Se incompleto, fecha a conexao;
+ Content-Length permite ao cliente detectar truncamento. Cabecalhos e outras
+ respostas ainda usam WebServer: isso nao garante limite de 5 s para todo
+ atendimento. A rota anotada e a ultima rota identificada, podendo nao atribuir
+ com exatidao atrasos anteriores ao processamento da requisicao.
+
+Ensaios locais cobrem corpo completo, escritas parciais, cliente parado,
+ progresso lento e desconexao. A compilacao N16R8 passou; acesso real ao Telegram,
+ causas das falhas da camera e o atraso de 35 s ainda dependem de ensaio na placa.
+Depois de gravar, recarregue o painel e obtenha telegram_rede e diagnostico
+ quando ocorrer falha. Nao e necessario Serial para obter esses campos.

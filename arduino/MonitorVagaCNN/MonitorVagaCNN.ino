@@ -2,6 +2,8 @@
 // ESP32-S3 N8R2, Arduino-ESP32 3.3.0, USB-UART, Serial0 115200.
 #include <Arduino.h>
 #include <WiFi.h>
+#include <lwip/sockets.h>
+#include <errno.h>
 #include <TelegramCertificate.h> // Certificado da biblioteca UniversalTelegramBot
 
 #include <WebServer.h>
@@ -272,6 +274,11 @@ bool telegramFormatoTeste=false; // Preferencia persistente; deduplicacao soment
 std::atomic<uint32_t> tgGeracaoEntregue{0};
 std::atomic<const char *> tgEtapa{"desabilitado"};
 bool tgPronto=false;
+std::atomic<const char*> tgRedeFase{"ocioso"},tgRedeErro{"nenhum"},tgRedeFalhaFase{"nenhuma"};
+std::atomic<uint32_t> tgRedeInicio{0},tgRedeFim{0},tgRedeBytes{0},tgRedeTotal{0},tgRedeTentativa{0};
+std::atomic<int> tgRedeHTTP{0},tgRedeCodigo{0},tgRedeErrno{0};
+String painelRotaAtual="sem_rota",painelRotaLenta="sem_rota";
+uint32_t painelTransferenciasInterrompidas=0;
 // Diagnostico preenchido pela propria decisao de envio, no loop.
 struct DiagnosticoTelegram {
     bool avaliado=false,permitido=false,confirmado=false,novo=false,estavel=false,liberado=false;
@@ -498,7 +505,7 @@ void loop() {
         uint32_t inicioPainel=millis();
         servidor.handleClient();
         uint32_t tempoPainel=millis()-inicioPainel;
-        if(tempoPainel>painelMaiorAtendimento)painelMaiorAtendimento=tempoPainel;
+        if(tempoPainel>painelMaiorAtendimento){painelMaiorAtendimento=tempoPainel;painelRotaLenta=painelRotaAtual;}
         atualizarCorrente(millis());
         atualizarHistorico();
         atualizarTelegramCNN(millis());
@@ -744,6 +751,7 @@ void capturarEAnalisar() {
     falhaRecente=false;etapa="aguardando";
 }
 bool autorizar(bool escrita) {
+    painelRotaAtual=servidor.uri();
     if(!servidor.authenticate("admin",PANEL_PASSWORD)){servidor.desafiarDigest();return false;}
     if(escrita && servidor.header("X-Vaga-Token")!=tokenPainel){servidor.send(403,"text/plain","Atualize a pagina.");return false;}
     return true;
@@ -805,6 +813,20 @@ void servirStatus() {
         cJSON_AddNumberToObject(tg,"reinicios",tgDiagnostico.reinicios);
         cJSON_AddStringToObject(tg,"ultimo_reinicio",tgDiagnostico.reinicio);
     }
+    cJSON *rede=cJSON_AddObjectToObject(j,"telegram_rede");
+    if(rede){
+        uint32_t inicio=tgRedeInicio.load(),fim=tgRedeFim.load();
+        cJSON_AddStringToObject(rede,"fase",tgRedeFase.load());
+        cJSON_AddNumberToObject(rede,"duracao_ms",inicio?(fim?fim:millis())-inicio:0);
+        cJSON_AddNumberToObject(rede,"tentativa",tgRedeTentativa.load());
+        cJSON_AddNumberToObject(rede,"bytes_enviados",tgRedeBytes.load());
+        cJSON_AddNumberToObject(rede,"bytes_total",tgRedeTotal.load());
+        cJSON_AddStringToObject(rede,"ultimo_erro",tgRedeErro.load());
+        cJSON_AddStringToObject(rede,"fase_ultimo_erro",tgRedeFalhaFase.load());
+        cJSON_AddNumberToObject(rede,"ultimo_http",tgRedeHTTP.load());
+        cJSON_AddNumberToObject(rede,"ultimo_codigo",tgRedeCodigo.load());
+        cJSON_AddNumberToObject(rede,"ultimo_errno",tgRedeErrno.load());
+    }
     cJSON_AddNumberToObject(j,"age_ms",millis()-s.recebidoEm);
     cJSON_AddNumberToObject(j,"download_ms",s.downloadMs);cJSON_AddNumberToObject(j,"decode_ms",s.decodeMs);
     cJSON_AddNumberToObject(j,"inference_ms",s.inferenciaMs);cJSON_AddNumberToObject(j,"free_psram",ESP.getFreePsram());
@@ -816,6 +838,8 @@ void servirStatus() {
         cJSON_AddBoolToObject(diag,"autenticacao_bloqueada",autenticacaoBloqueada.load());
         cJSON_AddNumberToObject(diag,"loop_max_ms",loopMaiorIntervalo);
         cJSON_AddNumberToObject(diag,"painel_max_ms",painelMaiorAtendimento);
+        cJSON_AddStringToObject(diag,"painel_rota_lenta",painelRotaLenta.c_str());
+        cJSON_AddNumberToObject(diag,"painel_transferencias_interrompidas",painelTransferenciasInterrompidas);
         cJSON_AddNumberToObject(diag,"adc_max_us",sensorAdcMaxUs.load());
         cJSON_AddNumberToObject(diag,"cessoes_sensor",sensorCessoes.load());
         cJSON_AddNumberToObject(diag,"rssi_dbm",WiFi.RSSI());
@@ -837,6 +861,19 @@ void servirStatus() {
     char *body=cJSON_PrintUnformatted(j);cJSON_Delete(j);if(!body){servidor.send(503);return;}
     servidor.sendHeader("Cache-Control","no-store");servidor.send(200,"application/json",body);free(body);
 }
+// PAINEL_BINARIO_BEGIN: prazo total do corpo, sem retries ilimitados por progresso.
+void enviarBinarioPainel(const char *tipo,const uint8_t *dados,size_t tamanho){
+    servidor.setContentLength(tamanho);servidor.send(200,tipo,"");
+    auto cliente=servidor.client();uint32_t inicio=millis();size_t enviados=0;
+    while(enviados<tamanho && millis()-inicio<5000){
+        int n=::send(cliente.fd(),dados+enviados,std::min(size_t(2048),tamanho-enviados),MSG_DONTWAIT);
+        if(n>0)enviados+=n;
+        else if(n==0 || (errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR))break;
+        vTaskDelay(1);
+    }
+    if(enviados!=tamanho){++painelTransferenciasInterrompidas;cliente.stop();}
+}
+// PAINEL_BINARIO_END
 void servirImagem(bool recorte) {
     if(!autorizar())return;
     xSemaphoreTake(mutexDados,portMAX_DELAY);Situacao s=situacao;
@@ -853,7 +890,7 @@ void servirImagem(bool recorte) {
     servidor.sendHeader("X-Source-Size",String(s.largura)+"x"+s.altura);
     servidor.sendHeader("Cache-Control","no-store");
     if(recorte)servidor.sendHeader("Content-Disposition","attachment; filename=amostra.pgm");
-    servidor.send_P(200,recorte?"image/x-portable-graymap":"image/jpeg",(const char *)copy,n+prefix);free(copy);
+    enviarBinarioPainel(recorte?"image/x-portable-graymap":"image/jpeg",copy,n+prefix);free(copy);
 }
 // ROI_BANCO_BEGIN
 bool bancoRegioesValido(const BancoRegioes &b){
@@ -1120,6 +1157,8 @@ summary{cursor:pointer;font-weight:600}.statusline{overflow-wrap:anywhere}
 <p id="telegramPreparo" role="status"></p>
 <p id="telegramConexao">Navegador ↔ ESP: aguardando resposta.</p>
 <p id="telegramConfirmacao"></p>
+<p id="telegramRede"></p>
+<p id="painelRede"></p>
 <ol id="telegramCondicoes" style="list-style:none;padding:0"></ol>
 <p><strong>O que fazer:</strong> <span id="telegramAcao">Aguarde dados da ESP.</span></p>
 <hr><p id="telegramTransporte"></p><p id="telegramUltimo"></p>
@@ -1303,6 +1342,9 @@ function mostrarCondicoesTelegram(s){
   el('telegramConexao').textContent='✓ Navegador ↔ ESP: conectado · diagnóstico atualizado às '+new Date().toLocaleTimeString();
   el('telegramConexao').style.color='#5be6b0';
   if(!c){el('telegramResultado').textContent='SEM DIAGNÓSTICO';el('telegramPreparo').textContent='Aguardando resposta da ESP.';return}
+  const rede=s.telegram_rede;
+  if(rede)el('telegramRede').textContent='Tentativa '+rede.tentativa+' · '+rede.fase+' · '+(rede.duracao_ms/1000).toFixed(1)+' s · corpo enviado: '+rede.bytes_enviados+'/'+rede.bytes_total+' bytes. Última falha: '+rede.ultimo_erro+' em '+rede.fase_ultimo_erro+' · HTTP '+rede.ultimo_http+' · código '+rede.ultimo_codigo+' · errno '+rede.ultimo_errno+'.';
+  if(s.diagnostico)el('painelRede').textContent='Maior atendimento do painel: '+s.diagnostico.painel_max_ms+' ms · rota '+s.diagnostico.painel_rota_lenta+' · transferências interrompidas: '+s.diagnostico.painel_transferencias_interrompidas+'.';
   const passo=c.passo||2,normal=c.novidade_avaliada&&!c.novo;
   const nomes=['Detectar mudança ou estado inicial','Verificar dados para envio','Confirmar a mudança','Preservar aviso na fila','Enviar e confirmar entrega'];
   const faltam=Math.max(0,Math.ceil((c.minimo_ms-c.decorrido_ms)/1000));
@@ -1327,7 +1369,7 @@ function mostrarCondicoesTelegram(s){
     if(!c.wifi)transporte='NÃO ENVIOU AINDA: sem Wi-Fi. Restabeleça a conexão; aviso preservado.';
     else if(!c.horario)transporte='NÃO ENVIOU AINDA: relógio sem sincronização. Confira acesso à internet/NTP.';
     else if(!c.servico)transporte='ENVIO BLOQUEADO: confira credenciais e permissão do bot. O firmware exige reinício após corrigir; a fila em RAM não sobrevive ao reset.';
-    else if(s.telegram==='enviando')transporte='ENVIANDO: aguardando resposta do Telegram.';
+    else if(s.telegram==='enviando')transporte='ENVIANDO: '+(rede?rede.fase:'operação de rede')+'.';
     else if(s.telegram==='aguardando_nova_tentativa')transporte='NÃO ENVIOU AINDA: nova tentativa em '+Math.ceil((s.telegram_espera_ms||0)/1000)+' s.';
     else transporte='Aviso aceito; aguardando transporte.';
     transporte+=' Avisos pendentes: '+s.telegram_fila+'.';
@@ -1536,7 +1578,7 @@ void servirParColeta() {
     servidor.sendHeader("X-Source-Size",String(s.largura)+"x"+s.altura);
     servidor.sendHeader("X-Frame-Age-Ms",String(idade));
     servidor.sendHeader("X-PGM-Bytes",String(cab+pixels));servidor.sendHeader("Cache-Control","no-store");
-    servidor.send_P(200,"application/octet-stream",(const char *)copy,n);free(copy);
+    enviarBinarioPainel("application/octet-stream",copy,n);free(copy);
 }
 namespace camera_detail {
 using onvif_xml::parse;
@@ -2182,6 +2224,11 @@ esp_err_t respostaTelegramCNN(esp_http_client_event_t *e) {
 }
 bool enviarTelegramCNN(const AvisoTelegram &a,bool &permanente,uint32_t &espera,bool &incerto) {
     permanente=false;espera=5000;incerto=false;
+    tgRedeInicio=millis();tgRedeFim=0;tgRedeBytes=0;tgRedeTotal=0;++tgRedeTentativa;tgRedeFase="preparando";
+    struct Finalizar { ~Finalizar(){tgRedeFim=millis();} } finalizar;
+    auto falha=[&](const char *motivo,int codigo,int http,int sistema){
+        tgRedeErro=motivo;tgRedeFalhaFase=tgRedeFase.load();tgRedeCodigo=codigo;tgRedeHTTP=http;tgRedeErrno=sistema;return false;
+    };
     String url=String("https://api.telegram.org/bot")+TELEGRAM_BOT_TOKEN+(a.foto?"/sendPhoto":"/sendMessage");
     String boundary=String("VagaCNN")+String(esp_random(),HEX);
     String inicio,fim,contentType;
@@ -2193,24 +2240,26 @@ bool enviarTelegramCNN(const AvisoTelegram &a,bool &permanente,uint32_t &espera,
             "\r\n--"+boundary+"\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"decisao.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n";
         fim="\r\n--"+boundary+"--\r\n";
     }else{
-        contentType="application/json";cJSON *j=cJSON_CreateObject();if(!j)return false;
+        contentType="application/json";cJSON *j=cJSON_CreateObject();if(!j)return falha("Sem memoria para mensagem",0,0,0);
         cJSON_AddStringToObject(j,"chat_id",TELEGRAM_CHAT_ID);cJSON_AddStringToObject(j,"text",a.texto);
-        jsonBody=cJSON_PrintUnformatted(j);cJSON_Delete(j);if(!jsonBody)return false;inicio=jsonBody;free(jsonBody);
+        jsonBody=cJSON_PrintUnformatted(j);cJSON_Delete(j);if(!jsonBody)return falha("Sem memoria para JSON",0,0,0);inicio=jsonBody;free(jsonBody);
     }
     RespostaTelegram resposta{};resposta.inicio=millis();
     esp_http_client_config_t cfg{};cfg.url=url.c_str();cfg.method=HTTP_METHOD_POST;
     cfg.cert_pem=TELEGRAM_CERTIFICATE_ROOT;cfg.timeout_ms=5000;cfg.disable_auto_redirect=true;
     cfg.user_data=&resposta;cfg.event_handler=respostaTelegramCNN;
-    auto client=esp_http_client_init(&cfg);if(!client)return false;
+    auto client=esp_http_client_init(&cfg);if(!client)return falha("Falha ao criar cliente HTTPS",0,0,0);
     esp_http_client_set_header(client,"Content-Type",contentType.c_str());
     // Envia partes diretamente; nao aloca outra copia do JPEG em multipart.
-    esp_err_t transport=esp_http_client_open(client,inicio.length()+a.tamanho+fim.length());
+    tgRedeTotal=inicio.length()+a.tamanho+fim.length();tgRedeFase="conectando HTTPS (DNS/TCP/TLS)";
+    esp_err_t transport=esp_http_client_open(client,tgRedeTotal.load());
+    if(transport==ESP_OK)tgRedeFase="transmitindo mensagem/foto";
     auto escrever=[&](const uint8_t *p,size_t n){
         while(n){
             if(millis()-resposta.inicio>TG_HTTP_MS)return false;
             size_t bloco=n>2048?2048:n;
             int escrito=esp_http_client_write(client,(const char*)p,bloco);
-            if(escrito<=0)return false;p+=escrito;n-=escrito;vTaskDelay(1);
+            if(escrito<=0)return false;tgRedeBytes.fetch_add(escrito);p+=escrito;n-=escrito;vTaskDelay(1);
         }return true;
     };
     bool ok=transport==ESP_OK && escrever((const uint8_t*)inicio.c_str(),inicio.length()) &&
@@ -2218,9 +2267,11 @@ bool enviarTelegramCNN(const AvisoTelegram &a,bool &permanente,uint32_t &espera,
     incerto=ok; // Corpo completo enviado: resposta perdida nao autoriza duplicar.
     int http=0;
     if(ok){
+        tgRedeFase="aguardando cabecalhos do Telegram";
         int64_t length=esp_http_client_fetch_headers(client);
         ok=length>=0;
         http=esp_http_client_get_status_code(client);
+        if(ok)tgRedeFase="lendo resposta do Telegram";
         char temp[512];
         while(ok){
             if(millis()-resposta.inicio>TG_HTTP_MS){ok=false;break;}
@@ -2233,11 +2284,12 @@ bool enviarTelegramCNN(const AvisoTelegram &a,bool &permanente,uint32_t &espera,
         }
         ok=ok && !resposta.overflow && esp_http_client_is_complete_data_received(client);
     }
+    int erroSistema=esp_http_client_get_errno(client);
     esp_http_client_close(client);esp_http_client_cleanup(client);
     CONSOLE.printf("[TELEGRAM CNN] HTTP=%d transporte=%d completo=%s\n",http,(int)transport,ok?"sim":"nao");
-    if(!ok)return false;
-    cJSON *j=cJSON_Parse(resposta.dados);if(!j)return false;
-    if(!cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(j,"ok"))){cJSON_Delete(j);return false;}
+    if(!ok)return falha(millis()-resposta.inicio>TG_HTTP_MS?"Prazo total excedido":resposta.overflow?"Resposta excedeu capacidade":"Operacao HTTPS falhou ou resposta incompleta",transport,http,erroSistema);
+    cJSON *j=cJSON_Parse(resposta.dados);if(!j)return falha("Resposta JSON invalida",transport,http,erroSistema);
+    if(!cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(j,"ok"))){cJSON_Delete(j);return falha("Resposta sem campo ok",transport,http,erroSistema);}
     incerto=false;
     bool sucesso=http==200 && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j,"ok"));
     permanente=http>=400 && http<500 && http!=408 && http!=429;
@@ -2246,7 +2298,8 @@ bool enviarTelegramCNN(const AvisoTelegram &a,bool &permanente,uint32_t &espera,
         auto *v=cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(j,"parameters"),"retry_after");
         if(cJSON_IsNumber(v)&&v->valuedouble>0)espera=(uint32_t)fmin(v->valuedouble,86400.0)*1000+1000;
     }
-    cJSON_Delete(j);return sucesso;
+    cJSON_Delete(j);if(sucesso){tgRedeFase="entrega confirmada";return true;}
+    return falha("Telegram recusou a requisicao; confira HTTP",transport,http,erroSistema);
 }
 void tarefaTelegramCNN(void *) {
     uint32_t inicioEspera=0,duracaoEspera=0;

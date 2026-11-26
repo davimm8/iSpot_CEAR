@@ -43,3 +43,12 @@ ctx.mostrarCondicoesTelegram(s);assert.match(el('telegramConexao').textContent,/
 s.telegram_fila=1;s.telegram='enviando';ctx.mostrarCondicoesTelegram(s);
 assert.equal(el('telegramResultado').textContent,'ENVIANDO AO TELEGRAM');
 console.log('OK: interrupcao preserva diagnostico, retorno atualiza, reinicio explicado e envio em andamento prioritario.');
+
+s.telegram_condicoes.wifi=true;
+s.telegram_rede={fase:'transmitindo mensagem/foto',tentativa:18,duracao_ms:4200,bytes_enviados:2048,bytes_total:80000,ultimo_erro:'Operacao HTTPS falhou',fase_ultimo_erro:'conectando HTTPS',ultimo_http:0,ultimo_codigo:32774,ultimo_errno:110};
+ctx.mostrarCondicoesTelegram(s);
+assert.match(el('telegramRede').textContent,/2048\/80000/);
+assert.match(el('telegramRede').textContent,/32774/);
+assert.match(el('telegramTransporte').textContent,/transmitindo mensagem/);
+ctx.semComunicacao('Sem resposta');assert.match(el('telegramRede').textContent,/32774/);
+console.log('OK: progresso e ultimo erro de transporte visiveis, preservados sem comunicacao.');
