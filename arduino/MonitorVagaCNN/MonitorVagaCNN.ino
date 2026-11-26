@@ -2,8 +2,6 @@
 // ESP32-S3 N8R2, Arduino-ESP32 3.3.0, USB-UART, Serial0 115200.
 #include <Arduino.h>
 #include <WiFi.h>
-#include <lwip/sockets.h>
-#include <errno.h>
 #include <TelegramCertificate.h> // Certificado da biblioteca UniversalTelegramBot
 
 #include <WebServer.h>
@@ -861,17 +859,9 @@ void servirStatus() {
     char *body=cJSON_PrintUnformatted(j);cJSON_Delete(j);if(!body){servidor.send(503);return;}
     servidor.sendHeader("Cache-Control","no-store");servidor.send(200,"application/json",body);free(body);
 }
-// PAINEL_BINARIO_BEGIN: prazo total do corpo, sem retries ilimitados por progresso.
+// PAINEL_BINARIO_BEGIN: transporte original do WebServer, restaurado apos relato de regressao.
 void enviarBinarioPainel(const char *tipo,const uint8_t *dados,size_t tamanho){
-    servidor.setContentLength(tamanho);servidor.send(200,tipo,"");
-    auto cliente=servidor.client();uint32_t inicio=millis();size_t enviados=0;
-    while(enviados<tamanho && millis()-inicio<5000){
-        int n=::send(cliente.fd(),dados+enviados,std::min(size_t(2048),tamanho-enviados),MSG_DONTWAIT);
-        if(n>0)enviados+=n;
-        else if(n==0 || (errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR))break;
-        vTaskDelay(1);
-    }
-    if(enviados!=tamanho){++painelTransferenciasInterrompidas;cliente.stop();}
+    servidor.send_P(200,tipo,(const char*)dados,tamanho);
 }
 // PAINEL_BINARIO_END
 void servirImagem(bool recorte) {

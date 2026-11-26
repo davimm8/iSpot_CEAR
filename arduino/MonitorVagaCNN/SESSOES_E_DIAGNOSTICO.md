@@ -87,3 +87,14 @@ Ensaios locais cobrem corpo completo, escritas parciais, cliente parado,
  causas das falhas da camera e o atraso de 35 s ainda dependem de ensaio na placa.
 Depois de gravar, recarregue o painel e obtenha telegram_rede e diagnostico
  quando ocorrer falha. Nao e necessario Serial para obter esses campos.
+
+## Recuo de transporte apos relato de inacessibilidade
+
+A escrita direta no socket com limite de 5 s foi retirada apos o usuario relatar
+que o painel deixou de abrir imediatamente depois da atualizacao. JPEG, PGM e
+pares de coleta voltam ao send_P do WebServer anteriormente utilizado. Portanto,
+o limite total de 5 s descrito acima nao esta mais ativo. O contador de
+transferencias interrompidas por esse limite permanece zero nesta versao.
+O diagnostico de HTTPS e rota lenta foi mantido. A causa da inacessibilidade
+nao foi reproduzida nem confirmada; esta reversao isola a mudanca de transporte.
+Validar acesso HTTP, foto, coleta e status na placa antes de concluir recuperacao.
