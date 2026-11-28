@@ -1,9 +1,11 @@
 # MonitorVagaCNN — ESP32-S3 N8R2 / N16R8 / Arduino IDE
 
-**Firmware de coleta e inferência CNN. O arquivo de pesos entregue inicialmente é
-um marcador sem treinamento: a resposta permanece `inconclusiva`.** Não há um
-modelo de vagas validado escondido no código. O reconhecimento depende das etapas
-de treinamento e teste do [guia completo](../../treinamento_vaga/GUIA.md).
+> Guia de operação do firmware MonitorVagaCNN. Revisão documental: 28/11/2026. O modelo versionado está treinado; o estado geral e as limitações estão no [README principal](../../README.md).
+
+O firmware inclui o modelo local treinado `cnn_v2_183_bf9f1676f6e8629a`, com entrada
+96 × 183 e classificação habilitada. A utilização em outro enquadramento exige
+avaliação e, quando necessário, novo treinamento. O marcador sem pesos pertence
+à etapa inicial documentada em [VALIDACAO.md](../../treinamento_vaga/VALIDACAO.md).
 
 ## Escopo
 
@@ -11,7 +13,7 @@ de treinamento e teste do [guia completo](../../treinamento_vaga/GUIA.md).
   inconclusiva entre `0,30` (inclusive) e `0,85` (exclusive), ocupada se
   `p_ocupada >= 0,85`. Permanecem as três imagens de confirmação e os tempos
   de estabilidade do Telegram. O ajuste não altera os pesos nem constitui uma
-  nova avaliação de acurácia. Ao substituir `modelo_vaga.h` por outro exportado
+  nova avaliação de acurácia. Os limiares podem ser alterados e salvos no painel; valores persistidos prevalecem sobre os iniciais do modelo. Ao substituir `modelo_vaga.h` por outro exportado
   do treinamento, confira os limiares, pois o arquivo contém esses valores.
 
 - Histórico persistente de 90 dias e exportação CSV por período:
@@ -61,17 +63,17 @@ de treinamento e teste do [guia completo](../../treinamento_vaga/GUIA.md).
 ## Preparar a placa
 
 1. Arduino IDE com **Arduino-ESP32 3.3.0** (alvo usado na compilação de validação).
-2. Biblioteca **JPEGDEC, Larry Bank**. Não precisa instalar TensorFlow no Arduino,
-   EloquentTinyML, Expat ou UniversalTelegramBot para este sketch.
+2. Biblioteca **JPEGDEC, Larry Bank**. Instale também **UniversalTelegramBot 1.3.0**, que fornece `TelegramCertificate.h`.
+   O envio utiliza `esp_http_client`; não é necessário runtime TensorFlow, EloquentTinyML ou Expat no Arduino.
 3. Placa `ESP32S3 Dev Module`; flash **8 MB**; partição `8M with spiffs`;
    **QSPI PSRAM / Enabled** para N8R2; na **N16R8**, selecione **Flash 16MB e OPI PSRAM**, mantendo a partição `8M with spiffs`. CPU 240 MHz. Console **USB-UART**.
    O código usa `Serial0`, portanto CDC habilitado não muda a saída para USB nativo.
 4. Copie `secrets.example.h` como `secrets.h` e configure Wi-Fi, câmera e painel.
-   Nesta máquina, a configuração existente foi copiada sem exibir as credenciais.
    Senha do painel deve ser própria e ter ao menos oito caracteres.
 5. Grave e abra Serial a **115200**. Acesse o IP anunciado usando `admin` e a
    senha do painel. PC, ESP e câmera precisam se alcançar na rede local.
-6. Atualize a foto, arraste a ROI e salve. A ROI tem de conter a vaga inteira,
+6. Para o modelo existente, restaure a região do treinamento e preserve o enquadramento.
+   Para uma nova coleta, delimite e salve a ROI. Ela deve conter a vaga inteira,
    com uma margem consistente e largura original mínima de 96 pixels. A altura
    proporcional da saída deve ficar entre 32 e 192; fora disso, a seleção é recusada.
 7. Com a próxima captura, `/sample.pgm` baixa uma imagem cinza 96 × H proporcional.
@@ -106,12 +108,13 @@ trabalha apenas com a ROI. Cinza não torna a CNN imune a iluminação: ela pode
 aprender forma/textura, mas isso exige exemplos e avaliação de veículos/fundos
 semelhantes. A classe `inconclusiva` é rejeição, não uma terceira classe treinada.
 
-## Depois do treinamento
+## Após um novo treinamento
 
 1. Execute a verificação numérica do guia.
 2. Copie o `modelo_vaga.h` exportado para esta pasta.
 3. Leia o relatório de teste independente e inspecione os erros.
-4. Só então altere `LIBERAR_CLASSIFICACAO` para `true`, compile e grave.
+4. Após a avaliação, habilite `LIBERAR_CLASSIFICACAO`, compile e grave.
+   Na versão atualmente distribuída, esse valor já é `true`.
 5. No boot, `[MODELO] autoteste=ok` confirma equivalência em um vetor do treino;
    **não confirma acurácia real**. Se falhar, a classificação fica bloqueada.
 6. A decisão requer três JPEGs distintos concordantes. Falha ou resultado ambíguo
@@ -133,8 +136,8 @@ resolução para o autoteste; revise-a antes de publicar o modelo.
 
 ## Validação
 
-Consulte `treinamento_vaga/VALIDACAO.md` para os testes executados e pendências.
-Firmware anterior, referências e credenciais originais não foram sobrescritos.
+O registro [VALIDACAO.md](../../treinamento_vaga/VALIDACAO.md) descreve somente os testes de 27/10/2026, anteriores ao modelo treinado.
+Os resultados da FEE e a pendência de operação prolongada estão no [README principal](../../README.md).
 
 ## Correção de sessões e diagnóstico — 26/11/2026
 

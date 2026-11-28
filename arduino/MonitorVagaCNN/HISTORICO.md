@@ -1,5 +1,7 @@
 # Histórico persistente de 90 dias
 
+> Guia do armazenamento vigente. Revisão documental: 28/11/2026. Sessões são preservadas durante perda de sinal; regras de versões antigas aparecem apenas na seção de interpretação dos registros legados.
+
 ## Uso no painel
 
 Na seção **Histórico · últimos 90 dias**, escolha as datas inicial e final e
@@ -20,14 +22,14 @@ quantidade de registros, erros e perdas observadas neste boot.
 ## O que é gravado
 
 **Não são armazenadas classificações inconclusivas, fotos, pontuações da CNN,
-tokens ou senhas.** Cada campo é registrado somente quando conclusivo:
+tokens ou senhas.** Os campos representam os últimos estados confirmados:
 
 - Ocupação: livre ou ocupada.
 - Circuito: abaixo do limiar ou consumo detectado.
-- Campo sem medição conclusiva: vazio no CSV, ausente no registro binário.
+- Campo que ainda não teve estado confirmado: vazio no CSV, ausente no registro binário.
 
-Se só a vaga estiver conclusiva, sua ocupação pode ser registrada com o consumo
-vazio; o inverso também é permitido. O nome consumo é intencional: não afirma
+Se apenas a vaga tiver estado confirmado, sua ocupação pode ser registrada com o consumo
+vazio; o inverso também é permitido. Uma falha posterior de leitura não apaga o estado confirmado. O nome consumo é intencional: não afirma
 que a bateria está recebendo energia ou que concluiu a carga.
 
 Perda de sinal não encerra uma sessão. Preserva-se o último estado confirmado até uma mudança conclusiva. Continuidade registra esse estado preservado, não prova uma nova observação. Campo vazio significa que ainda não houve estado confirmado.

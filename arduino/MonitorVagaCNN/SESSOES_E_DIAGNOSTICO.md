@@ -1,5 +1,7 @@
 # Sessões e diagnóstico — 26/11/2026
 
+> Guia de sessões e diagnóstico, revisado em 28/11/2026. O transporte vigente usa WebServer; a experiência com socket direto e limite de 5 s está identificada ao final como histórica e revertida.
+
 Perda de sinal não é mudança de estado. Ocupação termina somente ao confirmar
 livre; carregamento, ao confirmar abaixo do limiar. As sessões são independentes.
 Leitura inválida continua aparecendo como inválida no diagnóstico, mas não
@@ -47,7 +49,9 @@ esse conteúdo antes de qualquer apagamento.
 
 Testes locais verificam sessões independentes, falhas sem transição, recuperação
 NVS, reboot, duração, FIFO, envio manual e cinco etapas. Compilação validada para
-N16R8; não houve gravação na placa nem teste físico nesta alteração.
+N16R8. Esses testes locais não equivalem a ensaio de campo.
+A demonstração posterior na FEE confirmou ocupação, carregamento, durações e envio;
+a estabilidade após horas de operação permanece pendente, conforme o [README](../../README.md).
 
 Na placa, conferir histórico pronto/exportação, interrupção apenas da comunicação
 da câmera sem reinício da duração, encerramentos independentes, recuperação após
@@ -74,26 +78,22 @@ O painel e /api/status (telegram_rede) mostram tentativa, fase HTTPS, duracao
  senha, URL privada ou corpo da mensagem. O prazo de 20 s e verificado entre
  operacoes; uma chamada bloqueante pode excede-lo ate retornar ao firmware.
 
-O diagnostico inclui painel_rota_lenta (rota do maior atendimento) e
- painel_transferencias_interrompidas. JPEG, PGM e pares de coleta usam envio
- nao bloqueante do corpo com prazo total de 5 s. Se incompleto, fecha a conexao;
- Content-Length permite ao cliente detectar truncamento. Cabecalhos e outras
- respostas ainda usam WebServer: isso nao garante limite de 5 s para todo
- atendimento. A rota anotada e a ultima rota identificada, podendo nao atribuir
- com exatidao atrasos anteriores ao processamento da requisicao.
+O diagnóstico inclui `painel_rota_lenta`, a última rota identificada no maior
+atendimento HTTP. JPEG, PGM e pares de coleta usam `send_P` do WebServer. Não há
+limite total de 5 s ativo para essas transferências. O contador
+`painel_transferencias_interrompidas` foi mantido por compatibilidade e permanece
+zero com esse transporte. A rota pode não atribuir com exatidão atrasos anteriores
+ao processamento da requisição.
 
-Ensaios locais cobrem corpo completo, escritas parciais, cliente parado,
- progresso lento e desconexao. A compilacao N16R8 passou; acesso real ao Telegram,
- causas das falhas da camera e o atraso de 35 s ainda dependem de ensaio na placa.
 Depois de gravar, recarregue o painel e obtenha telegram_rede e diagnostico
  quando ocorrer falha. Nao e necessario Serial para obter esses campos.
 
-## Recuo de transporte apos relato de inacessibilidade
+## Registro histórico — experiência com socket direto e reversão em 26/11/2026
 
-A escrita direta no socket com limite de 5 s foi retirada apos o usuario relatar
-que o painel deixou de abrir imediatamente depois da atualizacao. JPEG, PGM e
+A escrita direta no socket com limite de 5 s foi retirada após o relato de que
+o painel deixou de abrir imediatamente depois da atualizacao. JPEG, PGM e
 pares de coleta voltam ao send_P do WebServer anteriormente utilizado. Portanto,
-o limite total de 5 s descrito acima nao esta mais ativo. O contador de
+o limite total de 5 s experimentado nao esta mais ativo. O contador de
 transferencias interrompidas por esse limite permanece zero nesta versao.
 O diagnostico de HTTPS e rota lenta foi mantido. A causa da inacessibilidade
 nao foi reproduzida nem confirmada; esta reversao isola a mudanca de transporte.

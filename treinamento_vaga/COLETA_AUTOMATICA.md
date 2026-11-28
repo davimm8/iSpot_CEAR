@@ -1,5 +1,7 @@
 # Coleta de campo pelo painel
 
+> Guia de coleta vigente no MonitorVagaCNN. Revisão documental: 28/11/2026. A coleta ocorre no computador e pode ser utilizada para preparar novos treinamentos.
+
 Esta coleta usa a ESP para preparar as imagens e um computador para armazenar.
 Nao exige modelo treinado nem rotulo informado durante a captura. O computador
 deve permanecer ligado, sem suspensao, na mesma rede da ESP e com o coletor aberto.

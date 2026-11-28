@@ -1,5 +1,7 @@
 # CNN com Telegram
 
+> REGISTRO HISTÓRICO — implementação anterior à fila de eventos. Cancelamentos, expiração e demais regras descritas neste registro não devem ser aplicados à versão atual. O procedimento vigente está em [FILA_TELEGRAM.md](FILA_TELEGRAM.md).
+
 **Documentação histórica:** a lógica de revisões abaixo foi substituída pela
 fila de eventos. Consulte **[FILA_TELEGRAM.md](FILA_TELEGRAM.md)** para a versão
 atual e o botão manual com confirmação. Avisos aceitos não expiram nem são

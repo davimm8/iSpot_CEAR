@@ -1,5 +1,7 @@
 # Região do treinamento e histórico persistente
 
+> Guia da ROI e de sua recuperação no firmware vigente. Revisão documental: 28/11/2026. A data dos metadados identifica a origem da região do treinamento, não uma versão obsoleta deste procedimento.
+
 Fonte: `treinamento_vaga/dataset/train/29-10-26 - manha/originais ocupada/2026-10-29_08-35-03_647192_4bacfaaf.json`.
 
 | Campo | Valor |

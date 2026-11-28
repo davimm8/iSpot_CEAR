@@ -1,5 +1,7 @@
 # Recuperacao de timeout da camera — 28/10/2026
 
+> REGISTRO HISTÓRICO — diagnóstico de 28/10/2026. Documenta uma correção específica, não comprova estabilidade da câmera nem resolução das falhas posteriores. Para a situação atual, consultar o [README principal](../README.md).
+
 O log de campo mostrou um desafio inicial HTTP 401, seguido de falha de conexao
 na requisicao autenticada (`transporte=28674`). O SDK conservava o status 401 anterior.
 O firmware interpretava esse status como rejeicao de senha e parava de capturar.

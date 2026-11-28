@@ -1,5 +1,7 @@
 # Caminho das pedras: da câmera ao reconhecimento de ocupação
 
+> Guia para coleta, treinamento e avaliação de novos modelos. Revisão documental: 28/11/2026. O firmware já inclui um modelo local treinado; este roteiro não significa que o treinamento do projeto esteja pendente.
+
 **Formato atual:** [entrada proporcional v2](FORMATO_PROPORCIONAL.md), largura 96,
 altura proporcional fixa por modelo. Atualize firmware e scripts juntos; nao misture
 os PGM antigos deformados com as novas capturas.
@@ -8,17 +10,18 @@ Para coleta de campo sem supervisao, consulte [Coleta automatica](COLETA_AUTOMAT
 botao no painel, intervalo configuravel e salvamento de JPEG + PGM no computador,
 sem precisar informar o estado da vaga durante a captura. Rotule depois.
 
-## 1. O que está sendo entregue e o que ainda falta
+## 1. Escopo do treinamento
 
-O código implementa uma **CNN pequena para classificar o recorte de uma vaga**.
-Ele não sabe reconhecer veículos antes de ser treinado. O modelo provisório mantém
-`inconclusiva`, mas permite capturar e coletar dados. A decisão de recarga por LEDs
-é outro problema e não está incluída neste treinamento.
+O firmware atual contém uma **CNN compacta já treinada para o recorte local**.
+Este guia descreve a preparação de novos modelos e a avaliação em outras condições.
+A coleta também funciona sem um modelo treinado, situação em que a classificação
+permanece inconclusiva. A identificação de recarga usa sensor de corrente e não
+faz parte deste treinamento visual.
 
-**Treinar é necessário nesta versão.** Não estamos reutilizando pesos de mAlexNet
-ou MobileNet: suas arquiteturas são diferentes e não podem simplesmente ser
-copiadas para `modelo_vaga.h`. O que aproveitamos é a estratégia: recortar cada
-vaga, aprender características com uma CNN compacta e medir em imagens independentes.
+Os pesos precisam ser obtidos para esta arquitetura. Não são reutilizados pesos
+de mAlexNet ou MobileNet: essas redes não podem ser copiadas diretamente para
+`modelo_vaga.h`. A estratégia adotada consiste em recortar cada vaga, aprender
+características com uma CNN compacta e avaliar imagens independentes.
 
 Treinamento = calcular pesos no computador. Inferência = usar esses pesos no ESP.
 O ESP não aprende sozinho, não se conecta ao Colab e não precisa do computador
@@ -48,7 +51,8 @@ precisam aparecer no treinamento e, em outras sessões, no teste.
 2. Fixe a câmera onde será usada. Garanta que um carro ocupe detalhe suficiente
    na imagem e que o campo de visão não mude entre sessões.
 3. Abra o painel, atualize a foto, delimite **a vaga inteira**, salve e aguarde.
-4. Baixe uma amostra pelo botão. É normal ainda aparecer `sem_modelo_treinado`.
+4. Baixe uma amostra pelo botão. `sem_modelo_treinado` só é esperado se estiver
+   sendo usado um header sem pesos; não é o estado normal do modelo atualmente versionado.
 5. Assegure que o recorte realmente mostra uma vaga livre ou um veículo. O arquivo
    PGM pode ser aberto pelo Pillow e pelo notebook, mesmo que o Windows não o abra.
 
@@ -140,7 +144,7 @@ a página PNG. Remova do dataset arquivos corrompidos e casos sem rótulo confi�
 
 ## 6. Dados públicos ou locais?
 
-**Para começar, recomendo dados locais.** Eles reproduzem sua câmera, posição,
+**Dados locais são o ponto de partida recomendado.** Eles reproduzem sua câmera, posição,
 compressão, vaga e iluminação. Para um sistema restrito a esse local, isso é
 mais direto que tentar generalização universal na primeira versão.
 
@@ -198,7 +202,7 @@ Arquivos resultantes:
 ### Opção B — Google Colab
 
 O notebook atualizado instala TensorFlow 2.21.0, alinhado aos pacotes
-tf-keras 2.21.0, tensorflow-text 2.21.1 e ydf-tf 2.21.0 observados no Colab do usuario,
+tf-keras 2.21.0, tensorflow-text 2.21.1 e ydf-tf 2.21.0 observados no ambiente Colab utilizado nos testes,
 separadamente do ambiente local (`requirements.txt`, TensorFlow 2.16.1).
 Se voce ja abriu a versao antiga e recebeu "No matching distribution found",
 substitua a celula de instalacao por:
@@ -214,7 +218,7 @@ Execute `%pip check`: se houver conflitos, resolva-os antes de treinar. Confirme
 Se essa pasta nao existir mais, repita o upload do ZIP. Nao e necessario alterar
 imagens ou firmware. O novo notebook registra as versoes instaladas em
 `ambiente_colab.txt` junto ao relatorio. A configuracao precisa ser validada no
-Colab do usuario; execute obrigatoriamente a verificacao numerica ao final.
+ambiente Colab utilizado nos testes; execute obrigatoriamente a verificacao numerica ao final.
 
 O notebook `TreinarVaga.ipynb` já organiza as etapas. Abra-o em
 [Google Colab](https://colab.research.google.com/) usando Arquivo → Fazer upload de
@@ -264,7 +268,7 @@ para computador, como g++ do MinGW. Isso é para validar, não para rodar o sist
 & ./treinamento_vaga/.venv/Scripts/python.exe treinamento_vaga/verificar_numerica.py --artefatos treinamento_vaga/artefatos/ensaio01 --compilador "D:/Program Files/GNU Octave/Octave-10.3.0/mingw64/bin/g++.exe"
 ```
 
-O caminho acima é o compilador localizado nesta máquina. Em outra instalação,
+O caminho acima exemplifica uma instalação do compilador. Em outra instalação,
 use o caminho do g++ disponível. O teste extrai a função real do `.ino`, compila
 com os pesos treinados e compara com as saídas do Keras (tolerância 0,0001).
 Ele comprova equivalência numérica nos vetores; não comprova reconhecimento real.
@@ -302,7 +306,7 @@ qualidade científica dependem dos resultados e da comparação com a literatura
 ## Referências que orientaram a implementação
 
 - [Amato et al., Deep Learning for Decentralized Parking Lot Occupancy Detection](https://iris.cnr.it/handle/20.500.14243/329617): classificar recortes de vagas com CNN compacta e avaliar generalização.
-- [Hongyi Mei, Smart Parking Monitor](https://github.com/hmei3-hash/smart-parking-monitor): CNN pequena no S3; o próprio autor alerta sobre divisão aleatória de quadros semelhantes. Não reutilizamos pesos nem alegamos reprodução dos resultados.
+- [Hongyi Mei, Smart Parking Monitor](https://github.com/hmei3-hash/smart-parking-monitor): CNN pequena no S3; o próprio autor alerta sobre divisão aleatória de quadros semelhantes. Não há reutilização desses pesos nem reprodução declarada dos resultados.
 - [TensorFlow: classificação de imagens](https://www.tensorflow.org/tutorials/images/classification): treino/validação, sobreajuste e aumento de dados.
 - [Keras Conv2D](https://www.tensorflow.org/api_docs/python/tf/keras/layers/Conv2D): contrato das operações conferidas no núcleo C++.
 - [CNRPark-EXT e modelos](http://cnrpark.it/): fonte opcional de recortes públicos.

@@ -1,5 +1,7 @@
 # Limiares ajustáveis da CNN
 
+> Guia da configuração vigente da CNN. Revisão documental: 28/11/2026. Refere-se à pontuação do modelo treinado, não à antiga comparação de pixels.
+
 No painel, use **Limiares da classificação da vaga** e clique em **Salvar limiares**.
 São percentuais da pontuação de ocupação, não percentuais de pixels alterados.
 

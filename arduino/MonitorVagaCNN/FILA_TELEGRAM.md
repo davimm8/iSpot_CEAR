@@ -1,5 +1,7 @@
 # Telegram: eventos preservados e envio manual
 
+> Guia do envio vigente no MonitorVagaCNN. Revisão documental: 28/11/2026. Substitui a lógica histórica de cancelamento descrita em TELEGRAM.md e nos fluxogramas de docs/telegram.
+
 ## Horário da legenda
 
 O automático registra o horário da detecção visual que inicia a estabilidade,

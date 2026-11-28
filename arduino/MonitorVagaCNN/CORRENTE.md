@@ -1,21 +1,23 @@
 # Câmera, CNN, corrente e Telegram em uma ESP32-S3
 
+> Guia do sensor integrado ao MonitorVagaCNN. Revisão documental: 28/11/2026. Trechos datados registram a evolução da aquisição. Para o envio vigente, usar [FILA_TELEGRAM.md](FILA_TELEGRAM.md).
+
 ## Marco anterior
 
 Commit **2895916**, tag **marco-cnn-telegram-antes-corrente-20261103**: câmera,
 CNN treinada, coleta e Telegram antes desta integração. Credenciais e imagens
 de campo não foram incluídas. Cópia adicional: MonitorVagaCNN_antes_corrente.txt.
-O arquivo original ESP32_Corrente_WiFi.ino permanece intacto na raiz.
+O ensaio isolado disponível no repositório está em [ESP32S3_Corrente_WiFi](../ESP32S3_Corrente_WiFi/LEIA-ME.md).
 
 ## Ligação e configuração
 
-O arquivo recebido foi feito para ESP32-WROOM, com entrada no GPIO32.
-No **ESP32-S3 N8R2**, a entrada adotada é **GPIO16 (ADC2_CH5)**.
+O sketch de origem foi desenvolvido para ESP32-WROOM, com entrada no GPIO32.
+No **ESP32-S3 N8R2/N16R8**, a entrada adotada é **GPIO16 (ADC2_CH5)**.
 Conecte a saída analógica do sensor a GPIO16 e o GND do sensor ao GND da ESP.
 O ADC2 também é usado pelo Wi-Fi; a leitura oneshot possui proteção no driver,
 mas a taxa e a validade das amostras devem ser verificadas com Wi-Fi e câmera
 ativos. Referência: https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/adc/adc_oneshot.html
-Preservada a hipótese do código recebido: **HSTS023R de 200 A, saída
+Preservada a hipótese do sketch de origem: **HSTS023R de 200 A, saída
 2,5 V ± 625 mV, uma passagem do condutor, sem divisor**. Confirme a variante
 e mantenha a alimentação correta do sensor conforme seu datasheet.
 Não conecte rede de 220 V ao GPIO ou GND da placa; a entrada recebe somente
@@ -27,10 +29,10 @@ do ADC2 com o Wi-Fi. Referência: [documentação da Espressif sobre ADC no S3](
 A faixa útil do ADC e a margem de saturação do firmware limitam a medição;
 **não se promete medir toda a faixa nominal de 200 A sem condicionamento**.
 O firmware rejeita amostras abaixo de 200 mV ou acima de 3000 mV, como no
-sketch recebido. Uma saída fora dessa faixa não é interpretada como corrente zero.
+sketch de origem. Uma saída fora dessa faixa não é interpretada como corrente zero.
 
 1. Abra MonitorVagaCNN.ino na Arduino IDE, com o mesmo modelo_vaga.h
-   e secrets.h; mantenha as opções N8R2 e bibliotecas já utilizadas.
+   e secrets.h; use as opções N8R2 ou N16R8 e bibliotecas descritas no [LEIA-ME](LEIA-ME.md).
 2. Grave a ESP. Abra seu IP no roteador, com a mesma senha do painel.
 3. Na seção **Sensor de corrente**, deixe **AC RMS** para a entrada do
    carregador. DC é apenas uma opção para ensaios de bancada.
@@ -96,9 +98,10 @@ sem corrente só a partir da média da tensão.
 
 A deduplicação agora considera **vaga + consumo**. Assim, iniciar ou interromper
 consumo pode gerar nova mensagem mesmo com a vaga ainda ocupada.
-Espera 10 s para uma combinação com vaga ocupada, 60 s com vaga livre e 120 s
-com vaga inconclusiva. É um filtro de estabilidade, não a tolerância de estacionamento.
-Falhas temporárias recebem o tratamento antirrepetição de TELEGRAM.md.
+A estabilidade visual é de 10 s para ocupada, 60 s para livre e 120 s para
+inconclusiva no formato Teste. Mudanças de consumo usam três janelas e não
+reiniciam esse temporizador visual. Falhas e tentativas de entrega seguem
+[FILA_TELEGRAM.md](FILA_TELEGRAM.md); TELEGRAM.md é um registro histórico.
 Reiniciar permite reenviar o estado. O formato padrão omite vagas inconclusivas;
 o formato teste mantém os detalhes para diagnóstico.
 O valor e idade da leitura elétrica acompanham a foto. A leitura elétrica

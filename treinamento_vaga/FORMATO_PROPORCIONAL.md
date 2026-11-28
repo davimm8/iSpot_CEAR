@@ -1,5 +1,7 @@
 # Entrada proporcional v2
 
+> Especificação do formato de entrada vigente (v2). Revisão documental: 28/11/2026. O modelo embarcado utiliza 96 × 183; as outras dimensões exemplificam novos recortes/modelos, não entradas intercambiáveis do mesmo modelo.
+
 A partir desta versao, selecione livremente um retangulo. A largura da entrada da
 CNN sera 96; a altura sera `arredondar(altura_original * 96 / largura_original)`.
 O arredondamento e para o inteiro mais proximo, com empate para cima. A largura

@@ -1,5 +1,7 @@
 # Validação da infraestrutura CNN — 27/10/2026
 
+> REGISTRO HISTÓRICO — ensaio de infraestrutura de 27/10/2026, anterior ao treinamento local. As afirmações de ausência de modelo treinado se referem exclusivamente àquela etapa. O estado atual está no [README principal](../README.md); os procedimentos de novos treinamentos estão no [GUIA.md](GUIA.md). O corpo foi preservado como evidência daquele ensaio.
+
 ## O que foi verificado
 
 - Primeiro build do sketch na Arduino IDE/CLI, core ESP32 3.3.0, ESP32-S3 N8R2:
