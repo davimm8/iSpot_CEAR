@@ -1,4 +1,4 @@
-# Monitoramento de vaga para veículos elétricos — CEAR/UFPB
+# iSpot — Monitoramento de vaga e carregamento de veículos elétricos
 
 Sistema embarcado que combina **reconhecimento visual da ocupação de uma vaga**, **medição de corrente no circuito do carregador**, painel local e notificações com foto pelo Telegram.
 
@@ -10,7 +10,7 @@ Sistema embarcado que combina **reconhecimento visual da ocupação de uma vaga*
 
 ## 1. Introdução
 
-O projeto acompanha uma vaga destinada a veículos elétricos por duas informações independentes: a presença de um veículo na imagem e a existência de consumo no circuito monitorado. Uma câmera IP fornece fotografias à ESP32-S3; uma rede neural convolucional compacta (CNN) classifica a região da vaga. Na mesma ESP, um sensor de corrente fornece a informação elétrica. O sistema apresenta os resultados em uma página local, registra mudanças em flash e prepara avisos para o Telegram.
+Desenvolvido no contexto do CEAR/UFPB, o iSpot acompanha uma vaga destinada a veículos elétricos por duas informações independentes: a presença de um veículo na imagem e a existência de consumo no circuito monitorado. Uma câmera IP fornece fotografias à ESP32-S3; uma rede neural convolucional compacta (CNN) classifica a região da vaga. Na mesma ESP, um sensor de corrente fornece a informação elétrica. O sistema apresenta os resultados em uma página local, registra mudanças em flash e prepara avisos para o Telegram.
 
 O objetivo é fornecer evidências para acompanhar a utilização da vaga e do carregador. **A versão atual não identifica se o veículo é elétrico, não lê placas e não determina automaticamente uma infração.** A indicação “Carregando” representa corrente acima do limiar no circuito: não mede o estado de carga da bateria nem comprova, sozinha, que energia está chegando à bateria.
 
@@ -75,17 +75,29 @@ Este diagrama é uma visão funcional, não uma reprodução da ordem de todas a
 | Câmera IP | Intelbras iM1 | Snapshots JPEG pela rede local |
 | Sensor de corrente | Configuração do firmware para HSTS023R de 200 A | Medição de corrente do circuito |
 | Rede | Wi-Fi com acesso entre câmera, ESP e navegador; internet para Telegram e NTP | Comunicação e sincronização de horário |
+| Antena Wi-Fi | Incorporada ao sistema no dia da FEE; modelo não documentado nesta revisão | Comunicação sem fio; efeito sobre a estabilidade ainda não isolado em ensaio |
 | Computador | Python para coleta e treinamento; Arduino IDE para gravação | Preparação do modelo e manutenção |
 
 A entrada analógica é **GPIO16**, com GND comum ao lado de sinal do sensor. O firmware assume uma passagem do condutor e sensibilidade de 625 mV/200 A, em torno de 2,5 V. Isso não substitui a conferência da variante do sensor e do condicionamento elétrico. O GPIO recebe o sinal do sensor, nunca a tensão da rede elétrica. A intervenção no circuito do carregador exige profissional habilitado.
 
 Não há neste README uma lista completa de materiais, esquema elétrico final ou desenho de gabinete validado. Esses materiais precisam ser consolidados antes de servir como instrução de reprodução da montagem.
 
-### Demonstração e evidências disponíveis
+### Demonstração e resultados confirmados na FEE
 
-Foram relatados e registrados ao longo do desenvolvimento: seleção de ROI, coleta de JPEG/PGM, execução da CNN na placa, leitura variável de corrente, calibração salva e recebimento de fotos e textos no Telegram. O commit `59095b2` identifica a versão apresentada na FEE, conforme informado pelo autor; é um marco sem alteração de código.
+O autor confirmou os seguintes resultados de funcionamento do iSpot na apresentação:
 
-Esses resultados demonstram integração funcional em testes, **não disponibilidade contínua, generalização para qualquer vaga ou acurácia comprovada em todas as condições**. Os relatos mais recentes também contêm falhas de comunicação; veja a seção de problemas conhecidos. Fotografias e vídeos locais não são vinculados aqui como se estivessem publicados no repositório.
+| Função | Resultado observado |
+|---|---|
+| Ocupação da vaga | Identificação de vaga ocupada e livre |
+| Carregamento | Identificação do início e da cessação do carregamento pelo sensor de corrente |
+| Registro temporal | Salvamento das durações de ocupação e carregamento |
+| Notificação | Envio de informações e fotografias para o canal do Telegram |
+
+O commit `59095b2` identifica a versão apresentada na FEE. Ao longo do desenvolvimento também foram realizados seleção de ROI, coleta de JPEG/PGM, treinamento da CNN e calibração persistente do sensor.
+
+**A integração foi demonstrada, mas a estabilidade durante operação prolongada continua pendente.** Foi observado que o sistema deixa de fornecer feedback após horas de uso. Ainda não foram identificados o instante exato da interrupção nem sua causa. Uma antena Wi-Fi foi incorporada no dia da feira; não há ensaio que permita atribuir a ela a resolução do problema ou confirmar a rede como causa.
+
+Esses resultados não estabelecem uma taxa de acerto em todas as condições nem generalização para outras vagas. Fotografias e vídeos locais não são vinculados aqui como se estivessem publicados no repositório.
 
 ## 3. Instruções
 
@@ -149,8 +161,8 @@ O `.ino` principal segue seis seções: bibliotecas/configurações; tipos/estad
 
 ## 4. Problemas conhecidos e limites
 
-- **Comunicação ainda requer validação de estabilidade.** Relatos de 26/11 registraram falhas de captura, JPEG inválido/antigo e uploads incompletos ao Telegram. Não há confirmação posterior de resolução incorporada nesta revisão. Wi-Fi conectado e RSSI não comprovam acesso à câmera ou à internet.
-- **Atendimento do painel pode demorar.** Foi observado atendimento longo em `/frame.jpg`. A tentativa de limitar transferências por escrita direta no socket foi revertida após relato de inacessibilidade; o código atual voltou ao transporte do WebServer. O diagnóstico adicional foi mantido, sem comprovação da causa original.
+- **Perda de feedback após horas de operação — principal pendência.** O sistema funcionou e enviou para o canal, mas foi observado que deixa de fornecer feedback após uso prolongado. Não foram determinados o instante, o componente que para de responder ou o mecanismo da falha. A rede permanece uma hipótese, não um diagnóstico. A antena Wi-Fi adicionada no dia da FEE ainda precisa de avaliação em operação prolongada.
+- **Antecedentes de comunicação a investigar.** Relatos anteriores à confirmação da demonstração registraram falhas de captura, JPEG inválido/antigo, uploads incompletos ao Telegram e atendimento longo em `/frame.jpg`. Esses registros não comprovam a causa da perda de feedback após horas de uso. A tentativa de limitar transferências por escrita direta no socket foi revertida após relato de inacessibilidade; o código atual voltou ao transporte do WebServer. O diagnóstico adicional foi mantido, sem comprovação da causa original.
 - **Avisos não são entrega garantida.** A fila é limitada e volátil; erros persistentes podem impedir seu avanço. O prazo total de envio ao Telegram continua em 20 s, verificado entre operações. Aumentar prazos, reduzir fotos e coordenar transferências foram discutidos, mas não devem ser tratados como melhorias já implantadas.
 - **Eventos rápidos podem não ser detectados.** Snapshots, confirmação em três quadros e estabilidade visual podem ocultar uma troca rápida entre veículos. O sistema classifica ocupação; não identifica o veículo individual.
 - **Durações após interrupção assumem continuidade.** Preservar o último estado não revela mudanças físicas ocorridas enquanto a imagem ou a leitura estava indisponível. Se o início não foi observado, a duração não representa todo o período real.
@@ -159,6 +171,12 @@ O `.ino` principal segue seis seções: bibliotecas/configurações; tipos/estad
 - **90 dias é política de retenção, não capacidade ilimitada.** Excesso de eventos pode esgotar espaço; consulte os contadores e exporte os registros.
 - **Documentação auxiliar contém etapas históricas.** Textos que descrevem um modelo provisório ou treinamento ainda não realizado correspondem a versões anteriores. O header atualmente versionado tem pesos treinados e a classificação está habilitada.
 - **Reprodução do treinamento exige atenção ao pacote.** Na revisão de 28/11, `requirements.txt` e `requirements-colab.txt` existiam localmente, mas ainda não estavam rastreados no Git, embora o empacotador os utilize. Um clone não deve ser considerado suficiente para reproduzir esse ambiente até esses arquivos serem revisados e incluídos.
+
+### Próximo ensaio de continuidade
+
+Manter o sistema em operação por tempo suficiente para reproduzir a perda de feedback e registrar, com horário, o último funcionamento normal e a primeira falha. Acompanhar separadamente o contador/idade das imagens, as leituras de corrente, a resposta do painel e as tentativas de entrega ao Telegram, além de memória, conexão e eventuais reinícios. Preservar os registros antes de reiniciar a placa, quando possível.
+
+O objetivo é determinar **o que para primeiro e em que condição**, antes de atribuir a falha à rede ou modificar novamente o firmware. Esse ensaio está proposto; seus resultados ainda não estão disponíveis.
 
 Não publique `secrets.h`, tokens ou senhas. Revise imagens identificáveis e dados de treinamento antes de disponibilizá-los. O painel usa HTTP local e não deve ser exposto diretamente à internet. Um canal público torna suas fotografias e mensagens acessíveis ao público.
 
